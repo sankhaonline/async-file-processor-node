@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+.npm-cache/
+.npm-temp/
+.env
+.env.*
+!.env.example
+lambda/*.zip
+**/.terraform/
+.terraform-plugin-cache/
+**/*.tfstate
+**/*.tfstate.*
+**/crash.log
+**/terraform.tfplan

@@ -1,0 +1,14 @@
+import { describe, expect, it } from 'vitest';
+import { TextProcessor } from './text.processor';
+
+describe('TextProcessor', () => {
+  it('counts unicode words case-insensitively and returns the most frequent tokens', () => {
+    expect(new TextProcessor().process('Été été DOG dog dog')).toEqual({
+      fileType: 'TEXT',
+      metrics: {
+        wordCount: 5,
+        topTokens: { dog: 3, été: 2 },
+      },
+    });
+  });
+});

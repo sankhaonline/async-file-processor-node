@@ -1,0 +1,164 @@
+# Async File Processor - Node.js Backend
+
+TypeScript/NestJS rewrite of the Java backend. The existing Java implementation remains unchanged in the sibling [`async-file-processor-java`](../async-file-processor-java) project and is the behavior reference.
+
+## Highlights
+
+| Capability | Node.js implementation |
+|---|---|
+| API runtime | Node.js 24 LTS, TypeScript, NestJS 12 |
+| Uploads | CSV, JSON, JSONL, and UTF-8 text up to 9 MiB |
+| Persistence | Existing S3 bucket and DynamoDB single-table schema |
+| Processing | S3-triggered Lambda; SQS failure-destination handler |
+| Local development | Docker S3Mock and DynamoDB Local, plus a local S3-event worker |
+| Idempotency | Atomic DynamoDB transaction keyed by SHA-256 of `X-Idempotency-Key` |
+
+## API
+
+| Method | Path | Behavior |
+|---|---|---|
+| `POST` | `/files` | Multipart upload with field `file`; optional `X-Idempotency-Key` |
+| `GET` | `/jobs/{jobId}` | Current job status, result, and error |
+| `GET` | `/actuator/health` | ECS/ALB health probe |
+| `GET` | `/swagger-ui.html` | OpenAPI UI |
+
+The upload response contains `jobId`, `status`, and `correlationId`. Job statuses are `PENDING`, `PROCESSING`, `DONE`, and `FAILED`. The DynamoDB schema is unchanged: job rows use `PK=JOB#{jobId}`, `SK=METADATA`; idempotency rows use `PK=IDEMPOTENCY#{sha256}`, `SK=METADATA`.
+
+### Input rules
+
+| Type | Summary |
+|---|---|
+| CSV | Reads the `amount` header and reports row counts, sum, and average |
+| JSON | Accepts an object or array; each valid record has numeric `id` and string `name` |
+| JSONL | Counts valid records and malformed/invalid lines |
+| Text | Counts Unicode word tokens and returns up to five most frequent tokens |
+
+Uploads must be non-empty, valid UTF-8, and no larger than 9 MiB. File extensions are case-insensitive; MIME types are also checked. Idempotency keys identify a logical upload and should not be reused for a different file.
+
+## Local setup
+
+Prerequisites: Docker Desktop with Linux containers, Docker Compose, and Node.js 24.x.
+
+1. Start Docker Desktop and verify it is ready:
+
+   ```powershell
+   docker info --format 'Docker engine: {{.ServerVersion}}'
+   ```
+
+2. From the Java reference project, start S3Mock and DynamoDB Local:
+
+   ```powershell
+   Set-Location D:\IdeaProjects\async-file-processor-java
+   .\local\setup.ps1
+   ```
+
+   Wait for `Local services are ready.` This creates bucket `async-file-processor-local` and table `jobs`.
+
+3. In a separate PowerShell window, install Node dependencies. Install cache, temp files, and `node_modules` stay on D::
+
+   ```powershell
+   Set-Location D:\IdeaProjects\async-file-processor-node
+   .\scripts\install.ps1
+   ```
+
+4. In that window, configure the local AWS-compatible endpoints and start the event worker:
+
+   ```powershell
+   $env:AWS_ACCESS_KEY_ID = 'test'
+   $env:AWS_SECRET_ACCESS_KEY = 'test'
+   $env:AWS_REGION = 'eu-central-1'
+   $env:APP_DYNAMODB_TABLE_NAME = 'jobs'
+   $env:APP_S3_BUCKET = 'async-file-processor-local'
+   $env:DYNAMODB_ENDPOINT = 'http://localhost:8000'
+   $env:S3_ENDPOINT = 'http://localhost:9090'
+   $env:LOCAL_PROCESSOR_PORT = '9001'
+   npm run build
+   npm run start:worker:local
+   ```
+
+5. In another PowerShell window, start the API with the same local settings and event endpoint:
+
+   ```powershell
+   Set-Location D:\IdeaProjects\async-file-processor-node
+   $env:AWS_ACCESS_KEY_ID = 'test'
+   $env:AWS_SECRET_ACCESS_KEY = 'test'
+   $env:AWS_REGION = 'eu-central-1'
+   $env:APP_DYNAMODB_TABLE_NAME = 'jobs'
+   $env:APP_S3_BUCKET = 'async-file-processor-local'
+   $env:DYNAMODB_ENDPOINT = 'http://localhost:8000'
+   $env:S3_ENDPOINT = 'http://localhost:9090'
+   $env:LOCAL_PROCESSING_EVENT_ENDPOINT = 'http://localhost:9001/events'
+   $env:APP_CORS_ALLOWED_ORIGIN = 'http://localhost:4200'
+   npm run start:prod
+   ```
+
+6. Verify health and upload a sample:
+
+   ```powershell
+   Invoke-RestMethod http://localhost:8080/actuator/health
+   $uploadJson = curl.exe -sS -F "file=@D:\IdeaProjects\async-file-processor-java\local\db-verification-sample.txt" `
+     http://localhost:8080/files
+   $upload = $uploadJson | ConvertFrom-Json
+   $upload
+   Invoke-RestMethod "http://localhost:8080/jobs/$($upload.jobId)"
+   ```
+
+   The job should reach `DONE` and include the text word-count result. The API responds before processing finishes; if the immediate status is `PENDING` or `PROCESSING`, query again after a short wait.
+
+7. Start the Angular UI from `D:\IdeaProjects\fileprocessor-ui` with `npm start` if you want to test the browser upload flow. The UI should target `http://localhost:8080`.
+
+The local stack uses S3Mock and DynamoDB Local, not LocalStack. Because S3Mock has no bucket notifications, the API posts an S3-shaped event to the local worker. This worker invokes the same processing handler used by Lambda.
+
+Stop the API/worker with `Ctrl+C`, then stop local dependencies from the Java project:
+
+```powershell
+docker stop fileprocessor-s3mock fileprocessor-dynamodb-local
+```
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `8080` | API listen port |
+| `AWS_REGION` | `eu-central-1` | AWS SDK region |
+| `APP_S3_BUCKET` | `async-file-processor-dev-uploads` | Upload bucket |
+| `APP_DYNAMODB_TABLE_NAME` | `file-processing` | Jobs table (`JOBS_TABLE_NAME` is also accepted by worker handlers) |
+| `DYNAMODB_ENDPOINT` | AWS endpoint | Optional DynamoDB-compatible local endpoint |
+| `S3_ENDPOINT` | AWS endpoint | Optional S3-compatible local endpoint |
+| `LOCAL_PROCESSING_EVENT_ENDPOINT` | unset | Optional local worker URL, normally `http://localhost:9001/events` |
+| `LOCAL_PROCESSOR_PORT` | `9001` | Local worker listen port |
+| `MAXIMUM_RETRIES` | `2` | Retry count after initial processing attempt |
+| `MAX_FILE_SIZE_BYTES` | `10485760` | Processor-side maximum object size |
+| `APP_CORS_ALLOWED_ORIGIN` | `http://localhost:4200` | Exact allowed browser origin |
+
+The API and worker use the default AWS credential provider chain in deployed environments. The local-only test credentials above must never be used in AWS.
+
+## Development and validation
+
+```powershell
+npm test
+npm run lint
+npm run build
+npm run build:lambdas
+npm run build:release
+```
+
+`npm run build:lambdas` bundles `dist/lambda/processor.js` and `dist/lambda/failure-handler.js` for Node.js 24.
+
+## AWS deployment
+
+The copied Terraform configuration is under `infrastructure/terraform`. It keeps the existing shared S3/DynamoDB resources and ECS API/Angular routing; only the Lambda artifact/runtime changes for Node.js:
+
+1. Build the API container from this project root and publish it to the API ECR repository.
+2. Build the processor bundles:
+
+   ```powershell
+   npm run build:lambdas
+   New-Item -ItemType Directory -Force .\lambda | Out-Null
+   Compress-Archive -Path .\dist\lambda\processor.js -DestinationPath .\lambda\processor.zip -Force
+   Compress-Archive -Path .\dist\lambda\failure-handler.js -DestinationPath .\lambda\failure-handler.zip -Force
+   ```
+
+3. Configure the Terraform backend and shared-state values as described in `infrastructure/terraform/README.md`, then plan/apply the `processor` and `api` roots.
+
+The processor uses the original S3 event, DynamoDB job schema, 70-second lease, three total attempts, and SQS failure destination. The Angular UI and Java source are not modified by this rewrite.
