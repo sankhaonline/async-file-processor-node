@@ -12,8 +12,8 @@ jobs:
   dependency-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -21,10 +21,21 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build:release
-      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+      - name: Validate Terraform
+        shell: bash
+        run: |
+          terraform -chdir=infrastructure/terraform fmt -check -recursive
+          for root in bootstrap shared processor api; do
+            terraform -chdir="infrastructure/terraform/$root" init -backend=false -input=false
+            terraform -chdir="infrastructure/terraform/$root" validate
+          done
       - run: docker build -t fileprocessor-node-api:ci .
       - name: Scan API image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: fileprocessor-node-api:ci
           format: table

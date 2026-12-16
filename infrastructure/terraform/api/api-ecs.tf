@@ -371,6 +371,29 @@ resource "aws_lb_listener_rule" "api" {
   }
 }
 
+resource "aws_lb_listener_rule" "management_endpoints" {
+  count = var.api_service_enabled ? 1 : 0
+
+  listener_arn = aws_lb_listener.api_https[0].arn
+  priority     = 50
+
+  action {
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Not Found"
+      status_code  = "404"
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/actuator", "/actuator/*"]
+    }
+  }
+}
+
 resource "aws_ecs_task_definition" "api" {
   count = var.api_service_enabled ? 1 : 0
 

@@ -11,4 +11,17 @@ describe('TextProcessor', () => {
       },
     });
   });
+
+  it('selects tied top tokens using the same lexical order across runtimes', () => {
+    expect(
+      new TextProcessor().process('foxtrot echo delta charlie bravo alpha')
+        .metrics.topTokens,
+    ).toEqual({
+      alpha: 1,
+      bravo: 1,
+      charlie: 1,
+      delta: 1,
+      echo: 1,
+    });
+  });
 });

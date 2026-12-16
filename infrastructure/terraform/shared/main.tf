@@ -62,6 +62,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "uploads" {
       sse_algorithm = "AES256"
     }
   }
+
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
@@ -83,6 +84,17 @@ resource "aws_s3_bucket_lifecycle_configuration" "uploads" {
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "remove-expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 }
@@ -111,10 +123,11 @@ resource "aws_s3_bucket_policy" "uploads" {
 }
 
 resource "aws_dynamodb_table" "jobs" {
-  name         = "${var.project_name}-${var.environment}-jobs"
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "PK"
-  range_key    = "SK"
+  name                        = "${var.project_name}-${var.environment}-jobs"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "PK"
+  range_key                   = "SK"
+  deletion_protection_enabled = var.dynamodb_deletion_protection_enabled
 
   attribute {
     name = "PK"

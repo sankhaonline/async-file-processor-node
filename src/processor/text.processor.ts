@@ -15,7 +15,10 @@ export class TextProcessor implements FileProcessor {
     const topTokens = Object.fromEntries(
       [...frequency.entries()]
         .sort(([leftWord, leftCount], [rightWord, rightCount]) => {
-          return rightCount - leftCount || leftWord.localeCompare(rightWord);
+          if (leftCount !== rightCount) {
+            return rightCount - leftCount;
+          }
+          return leftWord < rightWord ? -1 : leftWord > rightWord ? 1 : 0;
         })
         .slice(0, 5),
     );

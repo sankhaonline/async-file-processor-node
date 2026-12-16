@@ -3,6 +3,7 @@ import { DynamoJobRepository } from '../jobs/dynamo-job.repository';
 import type { JobRecord } from '../jobs/job.types';
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -16,6 +17,7 @@ import {
 import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
 import { FileValidationService } from './file-validation.service';
+import { configuredResourceName } from '../common/resource-config';
 
 export interface UploadResponse {
   jobId: string;
@@ -28,10 +30,11 @@ export class UploadService {
   private static readonly maxIdempotencyKeyLength = 200;
 
   private readonly logger = new Logger(UploadService.name);
-  private readonly bucketName =
-    process.env.APP_S3_BUCKET ??
-    process.env.S3_BUCKET ??
-    'async-file-processor-dev-uploads';
+  private readonly bucketName = configuredResourceName(
+    process.env.APP_S3_BUCKET?.trim() || process.env.S3_BUCKET?.trim(),
+    'APP_S3_BUCKET',
+    'async-file-processor-dev-uploads',
+  );
 
   constructor(
     @Inject(S3_CLIENT) private readonly s3: S3Client,
@@ -77,6 +80,11 @@ export class UploadService {
       if (job.idempotencyKey) {
         const existing = await this.repository.saveWithIdempotency(job);
         if (existing) {
+          if (existing.status === 'FAILED') {
+            throw new ConflictException(
+              'This idempotency key belongs to a failed upload. Retry to start a new upload attempt.',
+            );
+          }
           this.logger.log(
             `Duplicate upload prevented; returning existing job ${existing.jobId}; correlationId=${existing.correlationId}`,
           );
@@ -105,6 +113,9 @@ export class UploadService {
       await this.publishLocalProcessingEvent(objectKey);
       return { jobId, status: 'PENDING', correlationId };
     } catch (error) {
+      if (error instanceof ConflictException) {
+        throw error;
+      }
       this.logger.error(
         `Upload failed for job ${jobId}; correlationId=${correlationId}`,
         error instanceof Error ? error.stack : String(error),

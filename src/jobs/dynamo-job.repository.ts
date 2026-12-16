@@ -15,12 +15,15 @@ import type {
   JobRecord,
   ProcessingClaimResult,
 } from './job.types';
+import { configuredResourceName } from '../common/resource-config';
 
 export class DynamoJobRepository {
-  private readonly tableName =
-    process.env.APP_DYNAMODB_TABLE_NAME ??
-    process.env.JOBS_TABLE_NAME ??
-    'file-processing';
+  private readonly tableName = configuredResourceName(
+    process.env.APP_DYNAMODB_TABLE_NAME?.trim() ||
+      process.env.JOBS_TABLE_NAME?.trim(),
+    'APP_DYNAMODB_TABLE_NAME',
+    'file-processing',
+  );
 
   constructor(private readonly dynamo: DynamoDBDocumentClient) {}
 
@@ -35,6 +38,7 @@ export class DynamoJobRepository {
 
   async saveWithIdempotency(job: JobRecord): Promise<JobRecord | undefined> {
     const mappingKey = this.idempotencyKey(job.idempotencyKey ?? '');
+    const nowEpochSeconds = Math.floor(Date.now() / 1000);
     try {
       await this.dynamo.send(
         new TransactWriteCommand({
@@ -48,7 +52,14 @@ export class DynamoJobRepository {
                   jobId: job.jobId,
                   expiresAtEpochSeconds: job.expiresAtEpochSeconds,
                 },
-                ConditionExpression: 'attribute_not_exists(PK)',
+                ConditionExpression:
+                  'attribute_not_exists(PK) OR #expires <= :now',
+                ExpressionAttributeNames: {
+                  '#expires': 'expiresAtEpochSeconds',
+                },
+                ExpressionAttributeValues: {
+                  ':now': nowEpochSeconds,
+                },
               },
             },
             {
@@ -101,6 +112,18 @@ export class DynamoJobRepository {
       }),
     );
     const mappingItem: unknown = mapping.Item;
+    const expiresAtEpochSeconds =
+      typeof mappingItem === 'object' &&
+      mappingItem !== null &&
+      'expiresAtEpochSeconds' in mappingItem
+        ? mappingItem.expiresAtEpochSeconds
+        : undefined;
+    if (
+      typeof expiresAtEpochSeconds === 'number' &&
+      expiresAtEpochSeconds <= Math.floor(Date.now() / 1000)
+    ) {
+      return undefined;
+    }
     const jobId =
       typeof mappingItem === 'object' &&
       mappingItem !== null &&

@@ -78,6 +78,8 @@ terraform -chdir=infrastructure\terraform\processor apply -var-file=dev.tfvars
 
 This root deploys the S3-triggered Node.js 24 worker, its IAM permissions and logs, retry configuration, SQS failure destination, and the SQS-triggered failure handler. A second SQS queue receives messages that the failure handler cannot process after five receives. Alarms cover errors, duration, throttles, queue visibility, and failure-queue age.
 
+The processor defaults to five reserved concurrent executions and the failure handler to two. These caps limit burst resource use but can throttle work; increase them only after measuring throughput and checking account concurrency.
+
 Alarms are visible in CloudWatch by default. To send alarm notifications, pass an existing same-region SNS topic ARN to both processor `plan` and `apply`:
 
 ```powershell
@@ -120,7 +122,7 @@ docker build -t "${uiRepository}:$uiImageTag" $uiSource
 docker push "${uiRepository}:$uiImageTag"
 ```
 
-Then enable both ECS services and provide an ACM certificate ARN from the same region and the public UI origin. The UI service uses `API_URL=/`, so browser API calls remain on the same origin. The ALB sends `/files` and `/jobs` paths to the Node.js API; all other paths go to the Angular SSR UI.
+Then enable both ECS services and provide an ACM certificate ARN from the same region and the public UI origin. The UI service uses `API_URL=/`, so browser API calls remain on the same origin. The ALB sends `/files` and `/jobs` paths to the Node.js API; other paths go to the Angular SSR UI. ALB health checks reach the API target directly, while an ALB rule returns 404 for public `/actuator` paths in both API-only and API/UI modes. Swagger is disabled by the production container's `NODE_ENV=production` setting.
 
 ```powershell
 terraform -chdir=infrastructure\terraform\api plan -var-file=dev.tfvars `
@@ -141,15 +143,26 @@ terraform -chdir=infrastructure\terraform\api apply -var-file=dev.tfvars `
   -var="ui_allowed_hosts=ui.example.com"
 ```
 
-Configure `ui.example.com` to resolve to the `api_alb_dns_name` output. This single ALB serves both services; the `ui_ecs_service_name` output identifies the UI service. The optional API Gateway can proxy to the same ALB origin. The ALB and NAT gateway incur ongoing charges.
+Configure `ui.example.com` to resolve to the `api_alb_dns_name` output. This single ALB serves both services; the `ui_ecs_service_name` output identifies the UI service. The optional API Gateway can proxy to the same ALB origin and writes structured access logs to a 14-day CloudWatch log group; CloudWatch ingestion and storage charges apply when enabled. API Gateway throttling is not configured; set an appropriate rate and burst limit before enabling it for untrusted traffic. The ALB and NAT gateway incur ongoing charges.
 
-Both ECR repositories are created even while ECS is disabled. Image tags are immutable, scan-on-push is enabled, and each repository lifecycle policy retains the newest ten images; use a new tag for every image update. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. `ui_allowed_hosts` must contain every hostname accepted by the Angular server. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, but deployment promotion remains operator-run.
+The API root also creates five alarms when only the API is enabled, and four additional UI alarms when the UI is enabled: ALB/API/UI 5xx, target health, and ECS API/UI CPU and memory. Standard CloudWatch alarm charges may apply beyond the account's free allowance. To notify an existing same-region SNS topic, pass `-var=alarm_sns_topic_arn=<topic-arn>` to both API `plan` and `apply`. Without a topic, alarms remain visible in CloudWatch without notifications.
+
+Both ECR repositories are created even while ECS is disabled. Image tags are immutable, scan-on-push is enabled, and each repository lifecycle policy retains the newest ten images; use a new tag for every image update. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. `ui_allowed_hosts` must contain every hostname accepted by the Angular server. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, pins workflow actions and Docker base images by digest, and validates Terraform syntax; it does not yet run an IaC security policy scan. Add that after reviewing findings and defining exceptions for intentional public ingress/egress. Deployment promotion remains operator-run.
 
 ## Teardown and validation
 
-Destroy in reverse dependency order: `api`, `processor`, then `shared`. Do not destroy the bootstrap state bucket until all state has been backed up and is no longer needed. Deletion protection on the state bucket is intentional.
+The jobs table has deletion protection enabled by default. For an intentional teardown, after destroying `api` and `processor`, disable that protection in the shared root, then destroy it:
 
-For local syntax checks that do not require AWS credentials or remote state:
+```powershell
+terraform -chdir=infrastructure\terraform\shared apply -var-file=dev.tfvars `
+  -var="dynamodb_deletion_protection_enabled=false"
+terraform -chdir=infrastructure\terraform\shared destroy -var-file=dev.tfvars `
+  -var="dynamodb_deletion_protection_enabled=false"
+```
+
+Destroy in reverse dependency order: `api`, `processor`, then `shared`. Do not destroy the bootstrap state bucket until all state has been backed up and is no longer needed. Deletion protection on the state bucket is intentional. The single NAT gateway and broad ECS task egress are cost-oriented; restricting egress requires VPC endpoints or another controlled egress design with additional cost.
+
+GitHub Actions runs Terraform formatting and validation for each root after building the Node.js packages. For local syntax checks that do not require AWS credentials or remote state:
 
 ```powershell
 terraform -chdir=infrastructure\terraform fmt -check -recursive

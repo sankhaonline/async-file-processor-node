@@ -111,13 +111,14 @@ resource "aws_iam_role_policy_attachment" "lambda_attach" {
 }
 
 resource "aws_lambda_function" "processor" {
-  function_name = "${var.project_name}-${var.environment}-processor"
-  filename      = local.processor_artifact_path
-  handler       = "processor.handler"
-  runtime       = "nodejs24.x"
-  timeout       = 60
-  memory_size   = 1024
-  role          = aws_iam_role.lambda_role.arn
+  function_name                  = "${var.project_name}-${var.environment}-processor"
+  filename                       = local.processor_artifact_path
+  handler                        = "processor.handler"
+  runtime                        = "nodejs24.x"
+  timeout                        = 60
+  memory_size                    = 1024
+  reserved_concurrent_executions = var.processor_reserved_concurrency
+  role                           = aws_iam_role.lambda_role.arn
 
   source_code_hash = filebase64sha256(local.processor_artifact_path)
 
@@ -230,11 +231,12 @@ resource "aws_lambda_function" "dlq_processor" {
   filename         = local.failure_artifact_path
   source_code_hash = filebase64sha256(local.failure_artifact_path)
 
-  handler     = "failure-handler.handler"
-  runtime     = "nodejs24.x"
-  timeout     = 30
-  memory_size = 512
-  role        = aws_iam_role.dlq_processor_role.arn
+  handler                        = "failure-handler.handler"
+  runtime                        = "nodejs24.x"
+  timeout                        = 30
+  memory_size                    = 512
+  reserved_concurrent_executions = var.failure_handler_reserved_concurrency
+  role                           = aws_iam_role.dlq_processor_role.arn
 
   environment {
     variables = {

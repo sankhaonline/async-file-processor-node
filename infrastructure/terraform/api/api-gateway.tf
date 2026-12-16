@@ -1,3 +1,10 @@
+resource "aws_cloudwatch_log_group" "api_gateway" {
+  count = var.api_origin == "" ? 0 : 1
+
+  name              = "/aws/apigateway/${var.project_name}-${var.environment}-api"
+  retention_in_days = 14
+}
+
 resource "aws_apigatewayv2_api" "upload_api" {
   count         = var.api_origin == "" ? 0 : 1
   name          = "${var.project_name}-${var.environment}-api"
@@ -39,4 +46,16 @@ resource "aws_apigatewayv2_stage" "api_service" {
   api_id      = aws_apigatewayv2_api.upload_api[0].id
   name        = "$default"
   auto_deploy = true
+
+  access_log_settings {
+    destination_arn = aws_cloudwatch_log_group.api_gateway[0].arn
+    format = jsonencode({
+      requestId          = "$context.requestId"
+      routeKey           = "$context.routeKey"
+      status             = "$context.status"
+      integrationStatus  = "$context.integrationStatus"
+      integrationLatency = "$context.integrationLatency"
+      responseLength     = "$context.responseLength"
+    })
+  }
 }

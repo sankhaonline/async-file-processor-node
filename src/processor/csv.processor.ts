@@ -2,6 +2,9 @@ import { parse } from 'csv-parse/sync';
 import type { FileProcessingResult } from '../jobs/job.types';
 import type { FileProcessor } from './file-processor';
 
+const DECIMAL_NUMBER_PATTERN =
+  /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 export class CsvProcessor implements FileProcessor {
   process(content: string): FileProcessingResult {
     let rows: string[][];
@@ -26,8 +29,13 @@ export class CsvProcessor implements FileProcessor {
         invalidRows++;
         continue;
       }
-      const amount = Number(row[amountIndex]);
-      if (!Number.isFinite(amount) || row[amountIndex]?.trim() === '') {
+      const rawAmount = row[amountIndex]?.trim() ?? '';
+      if (!DECIMAL_NUMBER_PATTERN.test(rawAmount)) {
+        invalidRows++;
+        continue;
+      }
+      const amount = Number(rawAmount);
+      if (!Number.isFinite(amount)) {
         invalidRows++;
         continue;
       }

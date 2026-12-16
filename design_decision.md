@@ -4,7 +4,7 @@
 
 This document records the significant architecture, packaging, infrastructure, and operational decisions for the Node.js/NestJS implementation of the asynchronous file processor. It describes the implementation as it exists now, including deliberate compromises. It is not a claim that the system is production-ready without additional security, availability, retention, and operational work.
 
-This backend is a behavior-compatible rewrite of the Java reference implementation. It keeps the same external API, S3 object shape, DynamoDB schema, job lifecycle, retry behavior, and Angular UI integration.
+This backend preserves the Java reference implementation's external API, S3 object shape, DynamoDB schema, job lifecycle, retry behavior, and Angular UI integration. Processor inputs also share a decimal-only CSV amount grammar and deterministic lexical tie-breaking when selecting top text tokens.
 
 ## Architecture summary
 
@@ -92,7 +92,7 @@ The NestJS API validates and writes each file to S3. The upload object is not st
 
 ### Trade-off
 
-The API buffers and validates the multipart upload, so its memory and bandwidth are on the request path. The current 9 MiB content limit is a deliberate constraint. S3 expires current objects after the configured period (30 days by default), noncurrent versions after seven days, and incomplete multipart uploads after seven days. The uploads bucket also rejects non-TLS requests.
+The API buffers and validates the multipart upload, so its memory and bandwidth are on the request path. The current 9 MiB content limit is a deliberate constraint. Multer also limits each request to one file and one multipart part with no text fields, preventing extra fields from bypassing the file-size bound through unbounded in-memory form data. S3 expires current objects after the configured period (30 days by default), removes noncurrent versions seven days after they become noncurrent, cleans up expired delete markers, and aborts incomplete multipart uploads after seven days. A version that remains current until expiration can therefore persist for roughly 37 days, plus S3 lifecycle processing delay; DynamoDB's 30-day TTL is asynchronous and is not an exact match for physical S3 deletion. The uploads bucket also rejects non-TLS requests.
 
 ## 3. Use DynamoDB single-table job storage
 
@@ -103,7 +103,7 @@ The DynamoDB schema is unchanged from Java:
 - Job row: `PK=JOB#{jobId}`, `SK=METADATA`
 - Idempotency row: `PK=IDEMPOTENCY#{sha256(idempotencyKey)}`, `SK=METADATA`
 
-When a key is supplied, the mapping row and complete job row are created atomically. The table uses on-demand billing, point-in-time recovery, and TTL on `expiresAtEpochSeconds`. No speculative GSI is provisioned.
+When a key is supplied, the mapping row and complete job row are created atomically. The table uses on-demand billing, point-in-time recovery, and TTL on `expiresAtEpochSeconds`. No speculative GSI is provisioned. Duplicate requests for active or completed jobs return the existing job; if that job is `FAILED`, the API responds with HTTP 409, and a new attempt requires a new idempotency key.
 
 ### Rationale
 
@@ -120,7 +120,7 @@ When a key is supplied, the mapping row and complete job row are created atomica
 
 ### Trade-offs
 
-The idempotency mapping and job record share a 30-day default retention period. Reusing the same key returns the original job during that window and can create a new logical upload after both records expire. The raw key is retained until its row expires and must never be a secret. DynamoDB TTL is asynchronous, so expiration is a policy boundary rather than an exact deletion timestamp. The two-row design remains intentional: one row stores job state; one small row provides atomic duplicate detection.
+The idempotency mapping and job record share a 30-day default retention period. Reservation checks compare the mapping's expiry timestamp and can replace an expired mapping even while DynamoDB TTL cleanup is pending. TTL remains asynchronous for physical deletion; legacy mappings without an expiry timestamp remain reserved until backfilled or manually removed. The raw key is retained until its row expires and must never be a secret. The two-row design remains intentional: one row stores job state; one small row provides atomic duplicate detection.
 
 Existing items without `expiresAtEpochSeconds` are intentionally readable but are not TTL-managed. A one-time backfill or explicit cleanup is required to migrate historical rows to the new policy.
 
@@ -136,7 +136,7 @@ S3 may trigger the processor immediately after upload. The processor must be abl
 
 ### Trade-off
 
-S3 and DynamoDB cannot participate in one distributed transaction. If the upload fails, the service attempts cleanup/rollback. Some ambiguous infrastructure or process failures can leave records or objects that require operational reconciliation.
+S3 and DynamoDB cannot participate in one distributed transaction. If the upload fails, the service attempts cleanup/rollback. Its idempotency mapping remains reserved for the failed job during retention; another request with that key receives HTTP 409, and starting a fresh attempt requires a new key. Some ambiguous infrastructure or process failures can leave records or objects that require operational reconciliation.
 
 ## 5. Use Node.js Lambda for file processing
 
@@ -159,7 +159,7 @@ S3 `ObjectCreated:*` invokes a Node.js 24 Lambda whose entrypoint is `src/lambda
 
 ### Trade-offs
 
-S3 delivery is at least once. A 70-second lease, conditional status transition, and attempt count prevent an active or terminal job from being processed concurrently. The 60-second Lambda timeout, one initial attempt plus two retries, and one-hour event-age limit bound failures. In-memory parsing should not be extended to very large files without a streaming/chunked redesign.
+S3 delivery is at least once. A 70-second lease, conditional status transition, and attempt count prevent an active or terminal job from being processed concurrently. The 60-second Lambda timeout, one initial attempt plus two retries, and one-hour event-age limit bound failures. Reserved concurrency defaults to five processor executions and two failure-handler executions to limit burst consumption of account concurrency and bound processing cost. Increase these caps only after measuring throughput; throttled asynchronous events are retried and can accumulate age. In-memory parsing should not be extended to very large files without a streaming/chunked redesign.
 
 ## 6. Use a separate failure-handler Lambda and SQS queues
 
@@ -240,7 +240,7 @@ Fargate is billed while tasks are running and is not selected as a scale-to-zero
 
 ### Decision
 
-The public ALB sends `/files` and `/jobs` to NestJS, and all other paths to Angular SSR. HTTP redirects to HTTPS, and ACM provides the configured certificate.
+The public ALB sends `/files` and `/jobs` to NestJS; all other paths go to Angular SSR. The ALB health check calls the API target directly and is not a public path rule. Swagger UI is enabled only when `NODE_ENV` is not `production`, so the production API does not expose its schema or interactive documentation. HTTP redirects to HTTPS, and ACM provides the configured certificate.
 
 ### Rationale
 
@@ -330,14 +330,17 @@ The local transport is not an exact emulation of S3/Lambda delivery, asynchronou
 - S3 public access is blocked and buckets are encrypted.
 - Logs are retained for 14 days.
 - ALB access logs are retained for 30 days in an encrypted private bucket.
-- CloudWatch alarms cover processor errors, handler errors, failure-queue messages, and handler DLQ messages.
+- CloudWatch alarms cover processor errors, handler errors, failure-queue messages, handler DLQ messages, ALB/API/UI 5xx responses, target health, and ECS API/UI CPU and memory.
 - SNS alarm notification is optional.
 - Structured logging records correlation IDs where available.
+- API and UI responses include baseline security headers; CSP is limited to `frame-ancestors 'none'` to avoid breaking Angular SSR scripts. HSTS is sent by the HTTPS-facing production path.
 - ECR scan-on-push and immutable tags are enabled.
 
 ### Known gaps
 
-There is no application authentication, authorization, WAF, rate limiting policy, autoscaling, or dashboard. CORS configuration is not an authentication mechanism. The application must not be treated as a hardened public upload service without these controls. GitHub Actions runs build/test, npm audit, and high/critical container-image vulnerability scans, but deployment promotion and rollback remain operator-run.
+There is no application authentication, authorization, WAF, rate limiting policy, autoscaling, or dashboard. CORS configuration is not an authentication mechanism. The application must not be treated as a hardened public upload service without these controls. ECS task security groups retain broad outbound access through the NAT gateway to keep the test topology simple; production egress restriction would require VPC endpoints or another controlled egress layer, with additional cost and configuration. GitHub Actions runs build/test, npm audit across production and development dependencies, Terraform formatting/validation, and high/critical container-image vulnerability scans. Workflow actions and Docker base images are pinned to immutable commit/image digests; Dependabot also tracks GitHub Actions. Terraform is not yet scanned with an IaC security policy tool; add one after establishing reviewed findings and exceptions for intentional public ingress/egress. Deployment promotion and rollback remain operator-run.
+
+The API and Lambda handlers use development bucket/table defaults only outside production. In production or an AWS Lambda runtime, `APP_S3_BUCKET` and `APP_DYNAMODB_TABLE_NAME` (or the supported legacy aliases) must be set; missing configuration fails rather than silently targeting development resources.
 
 ## 15. Cost controls
 
@@ -347,6 +350,8 @@ There is no application authentication, authorization, WAF, rate limiting policy
 - Lambda, DynamoDB, and SQS use event/pay-per-use operation.
 - One task is configured per enabled ECS service.
 - One NAT gateway is shared across the environment.
+- Processor and failure-handler Lambdas have reserved concurrency defaults of five and two.
+- The jobs table has DynamoDB deletion protection enabled by default; disable it only for an intentional disposable-stack teardown.
 - Logs expire after 14 days.
 - ECR retains the latest ten images.
 - The Node API and Angular containers run as non-root users.
@@ -471,7 +476,7 @@ The system accepts binary-ish text/file payloads, and the processor needs to rea
 
 ### Why are job and idempotency rows configured with TTL?
 
-The reference policy is 30 days by default. Both rows receive `expiresAtEpochSeconds`, and S3 has the same current-object retention. This defines the duplicate-detection lifetime and bounds data growth. DynamoDB TTL is asynchronous, so expired data can remain briefly.
+The reference DynamoDB policy is 30 days by default. Both rows receive `expiresAtEpochSeconds`, and S3 current objects expire after the same configured period. S3 noncurrent versions remain for seven days after becoming noncurrent and expired delete markers are cleaned up; thus a version that stays current until expiration can persist for about 37 days plus lifecycle delay. This separates duplicate-detection lifetime from exact physical object deletion. DynamoDB TTL is also asynchronous, so expired data can remain briefly. DynamoDB deletion protection is separate from PITR and must be explicitly disabled before intentionally destroying the shared stack.
 
 ### Why hash the idempotency key in the partition key?
 
@@ -499,11 +504,11 @@ NestJS is currently a conventional long-running HTTP server with multipart handl
 
 ### Why use one ALB for both services?
 
-The browser gets one origin and TLS endpoint. `/files` and `/jobs` go to NestJS; all other paths go to Angular. This avoids a second public endpoint and normal cross-origin CORS for browser requests.
+The browser gets one origin and TLS endpoint. `/files` and `/jobs` go to NestJS; other paths go to Angular. The ALB health probe reaches the API target directly, so it does not need a public path rule. Swagger is enabled only outside production. This avoids a second public endpoint and normal cross-origin CORS for browser requests.
 
 ### Why is API Gateway optional rather than the primary ingress?
 
-The ALB already handles the application's routing. API Gateway is a future/alternate policy and proxy layer, not a prerequisite. It is created only when `api_origin` is configured.
+The ALB already handles the application's routing. API Gateway is an optional proxy layer, not a prerequisite. When `api_origin` is configured, its stage writes structured access logs to a 14-day CloudWatch log group, incurring CloudWatch ingestion/storage charges. No stage throttling is configured because the appropriate request budget depends on the client workload; establish a rate/burst limit before exposing it to untrusted traffic. Authentication and abuse controls remain production requirements.
 
 ### Why use a public ALB plus private Fargate tasks?
 

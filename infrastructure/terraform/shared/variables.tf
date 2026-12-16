@@ -23,3 +23,9 @@ variable "retention_days" {
     error_message = "retention_days must be a positive whole number."
   }
 }
+
+variable "dynamodb_deletion_protection_enabled" {
+  type        = bool
+  description = "Protect the jobs table from accidental deletion; disable only for an intentional teardown."
+  default     = true
+}

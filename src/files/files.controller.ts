@@ -12,6 +12,7 @@ import { memoryStorage } from 'multer';
 import type { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { UploadService } from './upload.service';
+import { UPLOAD_MULTIPART_LIMITS } from './upload-multipart';
 
 @ApiTags('files')
 @Controller('files')
@@ -35,7 +36,7 @@ export class FilesController {
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
-      limits: { fileSize: 9 * 1024 * 1024, files: 1 },
+      limits: UPLOAD_MULTIPART_LIMITS,
     }),
   )
   upload(

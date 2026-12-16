@@ -49,8 +49,8 @@ This behavior takes effect when the updated Lambda bundle is deployed.
 |---|---|---|
 | `POST` | `/files` | Multipart upload with field `file`; optional `X-Idempotency-Key` |
 | `GET` | `/jobs/{jobId}` | Current job status, result, and error |
-| `GET` | `/actuator/health` | ECS/ALB health probe |
-| `GET` | `/swagger-ui.html` | OpenAPI UI |
+| `GET` | `/actuator/health` | ECS/ALB health probe (target health check; not routed publicly) |
+| `GET` | `/swagger-ui.html` | OpenAPI UI (non-production only) |
 
 The upload response contains `jobId`, `status`, and `correlationId`. Job statuses are `PENDING`, `PROCESSING`, `DONE`, and `FAILED`. The DynamoDB schema is unchanged: job rows use `PK=JOB#{jobId}`, `SK=METADATA`; idempotency rows use `PK=IDEMPOTENCY#{sha256}`, `SK=METADATA`. Both item types include `expiresAtEpochSeconds` and expire after 30 days by default.
 
@@ -152,8 +152,8 @@ docker stop fileprocessor-s3mock fileprocessor-dynamodb-local
 |---|---|---|
 | `PORT` | `8080` | API listen port |
 | `AWS_REGION` | `eu-central-1` | AWS SDK region |
-| `APP_S3_BUCKET` | `async-file-processor-dev-uploads` | Upload bucket |
-| `APP_DYNAMODB_TABLE_NAME` | `file-processing` | Jobs table (`JOBS_TABLE_NAME` is also accepted by worker handlers) |
+| `APP_S3_BUCKET` | `async-file-processor-dev-uploads` locally; required in production | Upload bucket (`S3_BUCKET` is also accepted by the API) |
+| `APP_DYNAMODB_TABLE_NAME` | `file-processing` locally; required in production | Jobs table (`JOBS_TABLE_NAME` is also accepted by worker handlers) |
 | `DYNAMODB_ENDPOINT` | AWS endpoint | Optional DynamoDB-compatible local endpoint |
 | `S3_ENDPOINT` | AWS endpoint | Optional S3-compatible local endpoint |
 | `LOCAL_PROCESSING_EVENT_ENDPOINT` | unset | Optional local worker URL, normally `http://localhost:9001/events` |
@@ -162,6 +162,8 @@ docker stop fileprocessor-s3mock fileprocessor-dynamodb-local
 | `MAX_FILE_SIZE_BYTES` | `10485760` | Processor-side maximum object size |
 | `APP_RETENTION_DAYS` | `30` | Retention period written to job/idempotency TTL attributes |
 | `APP_CORS_ALLOWED_ORIGIN` | `http://localhost:4200` | Exact allowed browser origin |
+
+Development defaults are intentionally unavailable when `NODE_ENV=production` or in an AWS Lambda runtime; the API/Lambda fails if its required bucket or table is not configured.
 
 The API and worker use the default AWS credential provider chain in deployed environments. The local-only test credentials above must never be used in AWS.
 

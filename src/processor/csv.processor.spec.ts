@@ -24,4 +24,16 @@ describe('CsvProcessor', () => {
       'CSV processing failed',
     );
   });
+
+  it('accepts decimal notation only for amount fields', () => {
+    const result = new CsvProcessor().process('amount\n0x10\n0x1.0p4\n1.5e1\n');
+
+    expect(result.metrics).toEqual({
+      rowCount: 3,
+      validRows: 1,
+      invalidRows: 2,
+      sum: 15,
+      average: 15,
+    });
+  });
 });
