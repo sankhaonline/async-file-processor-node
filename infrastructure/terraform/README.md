@@ -11,6 +11,8 @@ The Terraform configuration is split into independent roots. All roots use the s
 
 The processor is deployed as Node.js 24 Lambda functions. The API container and Angular SSR UI run as separate ECS Fargate services; the UI is not hosted from S3 or CloudFront.
 
+The Java and Node repositories are alternative backends and use the same default `project_name`, environment names, resource names, bootstrap bucket name, and Terraform state keys. Do not initialize/apply both repositories with the defaults in the same AWS account and environment: they would manage the same remote state and resources. To deploy both side by side, set a distinct `project_name` consistently across every root in each repository so that state buckets, state keys, and resource names are isolated. Enable the account-wide budget in only one bootstrap root.
+
 ## Requirements and state bucket bootstrap
 
 Use Terraform 1.10 or later. The S3 backend uses native lock files (`use_lockfile = true`). Terraform state contains infrastructure metadata and must not be committed or shared as a local file.
@@ -33,6 +35,25 @@ $stateBucket = terraform -chdir=infrastructure\terraform\bootstrap output -raw s
 ```
 
 The bootstrap root itself uses local state because it creates the remote state bucket. Keep its `terraform.tfstate` secure and backed up. Do not destroy the state bucket while any application stack uses it.
+
+### Optional account-wide AWS Budget
+
+The bootstrap root can create an account-wide monthly cost budget. It is disabled by default because its limit and notification address are account-owner choices. Enable it from only one of the Java or Node backend repositories; the budget covers all account spend, not just this application.
+
+Set the limit and alert address in the current PowerShell session before planning and applying bootstrap:
+
+```powershell
+$env:TF_VAR_monthly_account_budget_enabled = "true"
+$env:TF_VAR_monthly_account_budget_limit_usd = "10"
+$env:TF_VAR_monthly_account_budget_notification_email = "you@example.com"
+terraform -chdir=infrastructure\terraform\bootstrap plan -var-file=dev.tfvars
+terraform -chdir=infrastructure\terraform\bootstrap apply -var-file=dev.tfvars
+Remove-Item Env:TF_VAR_monthly_account_budget_enabled
+Remove-Item Env:TF_VAR_monthly_account_budget_limit_usd
+Remove-Item Env:TF_VAR_monthly_account_budget_notification_email
+```
+
+Replace the example limit and address with account-owner values. Notifications are sent at 80% and 100% actual spend and at 100% forecasted spend. AWS Budgets notifications do not cap or stop charges. The notification address is stored in Terraform state; protect the bootstrap state file and do not commit it.
 
 ## Deploy shared storage
 
@@ -122,7 +143,7 @@ docker build -t "${uiRepository}:$uiImageTag" $uiSource
 docker push "${uiRepository}:$uiImageTag"
 ```
 
-Then enable both ECS services and provide an ACM certificate ARN from the same region and the public UI origin. The UI service uses `API_URL=/`, so browser API calls remain on the same origin. The ALB sends `/files` and `/jobs` paths to the Node.js API; other paths go to the Angular SSR UI. ALB health checks reach the API target directly, while an ALB rule returns 404 for public `/actuator` paths in both API-only and API/UI modes. Swagger is disabled by the production container's `NODE_ENV=production` setting.
+Then enable both ECS services and provide an ACM certificate ARN from the same region and the public UI origin. The UI service uses `API_URL=/`, so browser API calls remain on the same origin. The ALB sends `/files` and `/jobs` paths to the Node.js API; other paths go to the Angular SSR UI. ALB health checks reach the API target directly, while ALB rules return 404 for public `/actuator` paths in both API-only and API/UI modes. Swagger is disabled by the production container's `NODE_ENV=production` setting.
 
 ```powershell
 terraform -chdir=infrastructure\terraform\api plan -var-file=dev.tfvars `
@@ -147,17 +168,26 @@ Configure `ui.example.com` to resolve to the `api_alb_dns_name` output. This sin
 
 The API root also creates five alarms when only the API is enabled, and four additional UI alarms when the UI is enabled: ALB/API/UI 5xx, target health, and ECS API/UI CPU and memory. Standard CloudWatch alarm charges may apply beyond the account's free allowance. To notify an existing same-region SNS topic, pass `-var=alarm_sns_topic_arn=<topic-arn>` to both API `plan` and `apply`. Without a topic, alarms remain visible in CloudWatch without notifications.
 
-Both ECR repositories are created even while ECS is disabled. Image tags are immutable, scan-on-push is enabled, and each repository lifecycle policy retains the newest ten images; use a new tag for every image update. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. `ui_allowed_hosts` must contain every hostname accepted by the Angular server. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, pins workflow actions and Docker base images by digest, and validates Terraform syntax; it does not yet run an IaC security policy scan. Add that after reviewing findings and defining exceptions for intentional public ingress/egress. Deployment promotion remains operator-run.
+Both ECR repositories are created even while ECS is disabled. Image tags are immutable and scan-on-push is enabled. No lifecycle policy expires images automatically because ECS task definitions and rollback revisions may still reference older tags. Operators should delete images only after confirming they are no longer used and the rollback window has passed; retaining them increases ECR storage cost. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. ECS API/UI containers run as non-root with read-only root filesystems and a task-local ephemeral writable `/tmp` volume for temporary files. `ui_allowed_hosts` must contain every hostname accepted by the Angular server. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, gates fixable HIGH/CRITICAL image vulnerabilities, and logs a non-blocking scan that includes unfixed HIGH/CRITICAL findings. Workflow actions and Docker base images are pinned by digest, and Terraform syntax is validated; Terraform is not yet scanned with an IaC security policy tool. Add that after reviewing findings and defining exceptions for intentional public ingress/egress. Deployment promotion remains operator-run.
 
 ## Teardown and validation
 
-The jobs table has deletion protection enabled by default. For an intentional teardown, after destroying `api` and `processor`, disable that protection in the shared root, then destroy it:
+The API root defaults to preserving retained ALB logs and ECR images (`alb_logs_force_destroy=false`, `ecr_force_delete=false`). To intentionally destroy the API stack while those objects remain, the following flags permanently delete all retained ALB logs and all images in both ECR repositories. Export anything needed for audit or rollback first.
+
+```powershell
+terraform -chdir=infrastructure\terraform\api destroy -var-file=dev.tfvars `
+  -var="alb_logs_force_destroy=true" `
+  -var="ecr_force_delete=true"
+```
+
+The uploads bucket is versioned and defaults to `uploads_force_destroy=false`. For an intentional teardown, after destroying `api` and `processor`, disable DynamoDB deletion protection, then destroy the shared root. Passing `uploads_force_destroy=true` permanently deletes all current and noncurrent object versions and delete markers; otherwise the bucket must be emptied before Terraform can remove it.
 
 ```powershell
 terraform -chdir=infrastructure\terraform\shared apply -var-file=dev.tfvars `
   -var="dynamodb_deletion_protection_enabled=false"
 terraform -chdir=infrastructure\terraform\shared destroy -var-file=dev.tfvars `
-  -var="dynamodb_deletion_protection_enabled=false"
+  -var="dynamodb_deletion_protection_enabled=false" `
+  -var="uploads_force_destroy=true"
 ```
 
 Destroy in reverse dependency order: `api`, `processor`, then `shared`. Do not destroy the bootstrap state bucket until all state has been backed up and is no longer needed. Deletion protection on the state bucket is intentional. The single NAT gateway and broad ECS task egress are cost-oriented; restricting egress requires VPC endpoints or another controlled egress design with additional cost.

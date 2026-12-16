@@ -22,7 +22,8 @@ locals {
 }
 
 resource "aws_s3_bucket" "uploads" {
-  bucket = local.uploads_bucket_name
+  bucket        = local.uploads_bucket_name
+  force_destroy = var.uploads_force_destroy
 
   tags = {
     Project     = var.project_name

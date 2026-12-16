@@ -46,6 +46,18 @@ variable "api_origin" {
   }
 }
 
+variable "alb_logs_force_destroy" {
+  type        = bool
+  description = "Allow API stack destruction to permanently delete retained ALB access logs."
+  default     = false
+}
+
+variable "ecr_force_delete" {
+  type        = bool
+  description = "Allow API stack destruction to permanently delete all ECR images."
+  default     = false
+}
+
 variable "api_service_enabled" {
   type        = bool
   description = "Whether to deploy api-service on ECS Fargate behind the public ALB."

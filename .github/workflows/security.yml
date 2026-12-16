@@ -34,7 +34,15 @@ jobs:
             terraform -chdir="infrastructure/terraform/$root" validate
           done
       - run: docker build -t fileprocessor-node-api:ci .
-      - name: Scan API image
+      - name: Report all HIGH and CRITICAL API image findings
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: fileprocessor-node-api:ci
+          format: table
+          exit-code: '0'
+          ignore-unfixed: false
+          severity: HIGH,CRITICAL
+      - name: Gate fixable HIGH and CRITICAL API image findings
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: fileprocessor-node-api:ci

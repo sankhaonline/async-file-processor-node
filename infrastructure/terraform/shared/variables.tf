@@ -29,3 +29,9 @@ variable "dynamodb_deletion_protection_enabled" {
   description = "Protect the jobs table from accidental deletion; disable only for an intentional teardown."
   default     = true
 }
+
+variable "uploads_force_destroy" {
+  type        = bool
+  description = "Allow Terraform to permanently delete all current and noncurrent upload object versions."
+  default     = false
+}

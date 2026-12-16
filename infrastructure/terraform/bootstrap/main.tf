@@ -89,6 +89,40 @@ resource "aws_s3_bucket_policy" "terraform_state" {
   depends_on = [aws_s3_bucket_public_access_block.terraform_state]
 }
 
+resource "aws_budgets_budget" "monthly_account_cost" {
+  count = var.monthly_account_budget_enabled ? 1 : 0
+
+  name         = "${var.project_name}-monthly-account-budget"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_account_budget_limit_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 80
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [trimspace(var.monthly_account_budget_notification_email)]
+  }
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 100
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [trimspace(var.monthly_account_budget_notification_email)]
+  }
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 100
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "FORECASTED"
+    subscriber_email_addresses = [trimspace(var.monthly_account_budget_notification_email)]
+  }
+}
+
 output "state_bucket_name" {
   value = aws_s3_bucket.terraform_state.bucket
 }

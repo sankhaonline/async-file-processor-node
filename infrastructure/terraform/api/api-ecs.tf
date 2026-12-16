@@ -36,7 +36,7 @@ resource "aws_cloudwatch_log_group" "ui" {
 resource "aws_s3_bucket" "alb_logs" {
   count         = var.api_service_enabled ? 1 : 0
   bucket        = "${var.project_name}-${var.environment}-${data.aws_caller_identity.current.account_id}-alb-logs"
-  force_destroy = true
+  force_destroy = var.alb_logs_force_destroy
 
   tags = {
     Project     = var.project_name
@@ -405,11 +405,23 @@ resource "aws_ecs_task_definition" "api" {
   execution_role_arn       = aws_iam_role.api_execution_role[0].arn
   task_role_arn            = aws_iam_role.api_task_role[0].arn
 
+  volume {
+    name = "scratch"
+  }
+
   container_definitions = jsonencode([
     {
-      name      = "api-service"
-      image     = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
-      essential = true
+      name                   = "api-service"
+      image                  = "${aws_ecr_repository.api.repository_url}:${var.api_image_tag}"
+      essential              = true
+      readonlyRootFilesystem = true
+      mountPoints = [
+        {
+          sourceVolume  = "scratch"
+          containerPath = "/tmp"
+          readOnly      = false
+        }
+      ]
       portMappings = [
         {
           containerPort = 8080
@@ -503,11 +515,23 @@ resource "aws_ecs_task_definition" "ui" {
   memory                   = var.ui_task_memory
   execution_role_arn       = aws_iam_role.api_execution_role[0].arn
 
+  volume {
+    name = "scratch"
+  }
+
   container_definitions = jsonencode([
     {
-      name      = "fileprocessor-ui"
-      image     = "${aws_ecr_repository.ui.repository_url}:${var.ui_image_tag}"
-      essential = true
+      name                   = "fileprocessor-ui"
+      image                  = "${aws_ecr_repository.ui.repository_url}:${var.ui_image_tag}"
+      essential              = true
+      readonlyRootFilesystem = true
+      mountPoints = [
+        {
+          sourceVolume  = "scratch"
+          containerPath = "/tmp"
+          readOnly      = false
+        }
+      ]
       portMappings = [
         {
           containerPort = 4000
