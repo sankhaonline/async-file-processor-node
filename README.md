@@ -9,6 +9,8 @@ TypeScript/NestJS rewrite of the Java backend. The existing Java implementation 
 The [draw.io diagram](docs/architecture.drawio) is the editable source of truth.
 The old [Graphviz file](docs/architecture.dot) is a historical snapshot and is
 not kept in sync. The [detailed architecture notes](.github/modernize/assessment/engines/facts/architecture-diagram.md) include the component inventory and technology summary.
+See [design_decision.md](design_decision.md) for the rationale, alternatives,
+packaging, and deployment trade-offs behind the implemented design.
 
 After editing the diagram, export the PNG in draw.io with **File > Export as >
 PNG**, or use the draw.io desktop CLI from the project root:
@@ -50,7 +52,7 @@ This behavior takes effect when the updated Lambda bundle is deployed.
 | `GET` | `/actuator/health` | ECS/ALB health probe |
 | `GET` | `/swagger-ui.html` | OpenAPI UI |
 
-The upload response contains `jobId`, `status`, and `correlationId`. Job statuses are `PENDING`, `PROCESSING`, `DONE`, and `FAILED`. The DynamoDB schema is unchanged: job rows use `PK=JOB#{jobId}`, `SK=METADATA`; idempotency rows use `PK=IDEMPOTENCY#{sha256}`, `SK=METADATA`.
+The upload response contains `jobId`, `status`, and `correlationId`. Job statuses are `PENDING`, `PROCESSING`, `DONE`, and `FAILED`. The DynamoDB schema is unchanged: job rows use `PK=JOB#{jobId}`, `SK=METADATA`; idempotency rows use `PK=IDEMPOTENCY#{sha256}`, `SK=METADATA`. Both item types include `expiresAtEpochSeconds` and expire after 30 days by default.
 
 ### Input rules
 
@@ -62,6 +64,7 @@ The upload response contains `jobId`, `status`, and `correlationId`. Job statuse
 | Text | Counts Unicode word tokens and returns up to five most frequent tokens |
 
 Uploads must be non-empty, valid UTF-8, and no larger than 9 MiB. File extensions are case-insensitive; MIME types are also checked. Idempotency keys identify a logical upload and should not be reused for a different file.
+`X-Idempotency-Key` is limited to 200 characters.
 
 ## Local setup
 
@@ -157,6 +160,7 @@ docker stop fileprocessor-s3mock fileprocessor-dynamodb-local
 | `LOCAL_PROCESSOR_PORT` | `9001` | Local worker listen port |
 | `MAXIMUM_RETRIES` | `2` | Retry count after initial processing attempt |
 | `MAX_FILE_SIZE_BYTES` | `10485760` | Processor-side maximum object size |
+| `APP_RETENTION_DAYS` | `30` | Retention period written to job/idempotency TTL attributes |
 | `APP_CORS_ALLOWED_ORIGIN` | `http://localhost:4200` | Exact allowed browser origin |
 
 The API and worker use the default AWS credential provider chain in deployed environments. The local-only test credentials above must never be used in AWS.

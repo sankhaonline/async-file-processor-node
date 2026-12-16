@@ -17,6 +17,22 @@ variable "ui_origin" {
   type        = string
   description = "Browser origin allowed by the API and optional API Gateway."
   default     = "http://localhost:4200"
+
+  validation {
+    condition     = can(regex("^https?://[^/]+$", var.ui_origin))
+    error_message = "ui_origin must be an HTTP(S) origin without a path or trailing slash."
+  }
+}
+
+variable "ui_allowed_hosts" {
+  type        = string
+  description = "Comma-separated hostnames accepted by the Angular server, without schemes or paths."
+  default     = "localhost,127.0.0.1"
+
+  validation {
+    condition     = alltrue([for host in split(",", var.ui_allowed_hosts) : can(regex("^[A-Za-z0-9.-]+$", trimspace(host)))])
+    error_message = "ui_allowed_hosts must contain hostnames separated by commas, without schemes, paths, or ports."
+  }
 }
 
 variable "api_origin" {

@@ -51,6 +51,7 @@ terraform -chdir=infrastructure\terraform\shared apply -var-file=dev.tfvars
 ```
 
 The shared stack outputs the uploads bucket name/ARN and jobs table name/ARN. The processor and API roots read these outputs from the shared stack's remote state. Use the same `projectName`, `environment`, AWS account, and region in each stack.
+It also outputs the configured retention period. Uploaded objects and DynamoDB job/idempotency items expire after 30 days by default; noncurrent S3 versions expire after seven days. Apply the shared root first so the API receives the same retention setting.
 
 ## Deploy the processor Lambda
 
@@ -75,7 +76,7 @@ terraform -chdir=infrastructure\terraform\processor plan -var-file=dev.tfvars
 terraform -chdir=infrastructure\terraform\processor apply -var-file=dev.tfvars
 ```
 
-This root deploys the S3-triggered Node.js 24 worker, its IAM permissions and logs, retry configuration, SQS failure destination, and the SQS-triggered failure handler. A second SQS queue receives messages that the failure handler cannot process after five receives. CloudWatch alarms cover processor errors, handler errors, and visible messages in both queues.
+This root deploys the S3-triggered Node.js 24 worker, its IAM permissions and logs, retry configuration, SQS failure destination, and the SQS-triggered failure handler. A second SQS queue receives messages that the failure handler cannot process after five receives. Alarms cover errors, duration, throttles, queue visibility, and failure-queue age.
 
 Alarms are visible in CloudWatch by default. To send alarm notifications, pass an existing same-region SNS topic ARN to both processor `plan` and `apply`:
 
@@ -128,19 +129,21 @@ terraform -chdir=infrastructure\terraform\api plan -var-file=dev.tfvars `
   -var="api_image_tag=$apiImageTag" `
   -var="ui_image_tag=$uiImageTag" `
   -var="api_certificate_arn=arn:aws:acm:eu-central-1:123456789012:certificate/replace-me" `
-  -var="ui_origin=https://ui.example.com"
+  -var="ui_origin=https://ui.example.com" `
+  -var="ui_allowed_hosts=ui.example.com"
 terraform -chdir=infrastructure\terraform\api apply -var-file=dev.tfvars `
   -var="api_service_enabled=true" `
   -var="ui_service_enabled=true" `
   -var="api_image_tag=$apiImageTag" `
   -var="ui_image_tag=$uiImageTag" `
   -var="api_certificate_arn=arn:aws:acm:eu-central-1:123456789012:certificate/replace-me" `
-  -var="ui_origin=https://ui.example.com"
+  -var="ui_origin=https://ui.example.com" `
+  -var="ui_allowed_hosts=ui.example.com"
 ```
 
 Configure `ui.example.com` to resolve to the `api_alb_dns_name` output. This single ALB serves both services; the `ui_ecs_service_name` output identifies the UI service. The optional API Gateway can proxy to the same ALB origin. The ALB and NAT gateway incur ongoing charges.
 
-Both ECR repositories are created even while ECS is disabled. Image tags are immutable, scan-on-push is enabled, and each repository lifecycle policy retains the newest ten images; use a new tag for every image update. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. No CI/CD pipeline is provisioned, so build/push and Terraform plan/apply are operator-run steps.
+Both ECR repositories are created even while ECS is disabled. Image tags are immutable, scan-on-push is enabled, and each repository lifecycle policy retains the newest ten images; use a new tag for every image update. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. `ui_allowed_hosts` must contain every hostname accepted by the Angular server. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, but deployment promotion remains operator-run.
 
 ## Teardown and validation
 

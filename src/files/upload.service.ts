@@ -2,6 +2,7 @@ import { S3_CLIENT } from '../aws/tokens';
 import { DynamoJobRepository } from '../jobs/dynamo-job.repository';
 import type { JobRecord } from '../jobs/job.types';
 import {
+  BadRequestException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -24,6 +25,8 @@ export interface UploadResponse {
 
 @Injectable()
 export class UploadService {
+  private static readonly maxIdempotencyKeyLength = 200;
+
   private readonly logger = new Logger(UploadService.name);
   private readonly bucketName =
     process.env.APP_S3_BUCKET ??
@@ -42,10 +45,15 @@ export class UploadService {
     correlationId: string,
   ): Promise<UploadResponse> {
     this.validator.validate(file);
+    this.validateIdempotencyKey(idempotencyKey);
 
     const jobId = randomUUID();
     const objectKey = `${jobId}/${file.originalname}`;
     const now = new Date().toISOString();
+    const retentionDays = this.positiveIntegerEnvironment(
+      'APP_RETENTION_DAYS',
+      30,
+    );
     const job: JobRecord = {
       PK: `JOB#${jobId}`,
       SK: 'METADATA',
@@ -58,10 +66,13 @@ export class UploadService {
       updatedAt: now,
       retryCount: 0,
       fileSizeBytes: file.size,
+      expiresAtEpochSeconds:
+        Math.floor(Date.now() / 1000) + retentionDays * 24 * 60 * 60,
     };
 
     let persisted = false;
     let uploaded = false;
+    let uploadedVersionId: string | undefined;
     try {
       if (job.idempotencyKey) {
         const existing = await this.repository.saveWithIdempotency(job);
@@ -80,7 +91,7 @@ export class UploadService {
       }
       persisted = true;
 
-      await this.s3.send(
+      const uploadResult = await this.s3.send(
         new PutObjectCommand({
           Bucket: this.bucketName,
           Key: objectKey,
@@ -88,6 +99,7 @@ export class UploadService {
           ContentType: file.mimetype || undefined,
         }),
       );
+      uploadedVersionId = uploadResult.VersionId;
       uploaded = true;
 
       await this.publishLocalProcessingEvent(objectKey);
@@ -98,7 +110,7 @@ export class UploadService {
         error instanceof Error ? error.stack : String(error),
       );
       if (persisted) {
-        await this.rollback(job, objectKey, uploaded, error);
+        await this.rollback(job, objectKey, uploaded, uploadedVersionId, error);
       }
       throw new InternalServerErrorException('File upload failed', {
         cause: error,
@@ -146,6 +158,7 @@ export class UploadService {
     job: JobRecord,
     objectKey: string,
     uploaded: boolean,
+    uploadedVersionId: string | undefined,
     originalError: unknown,
   ): Promise<void> {
     if (uploaded) {
@@ -154,6 +167,7 @@ export class UploadService {
           new DeleteObjectCommand({
             Bucket: this.bucketName,
             Key: objectKey,
+            VersionId: uploadedVersionId,
           }),
         );
       } catch (rollbackError) {
@@ -175,6 +189,29 @@ export class UploadService {
       this.logger.error(
         `Unable to mark job ${job.jobId} as FAILED`,
         statusError instanceof Error ? statusError.stack : String(statusError),
+      );
+    }
+  }
+
+  private positiveIntegerEnvironment(name: string, fallback: number): number {
+    const raw = process.env[name];
+    if (raw === undefined || raw.trim() === '') {
+      return fallback;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new Error(`${name} must be a positive integer`);
+    }
+    return parsed;
+  }
+
+  private validateIdempotencyKey(idempotencyKey: string | undefined): void {
+    if (
+      idempotencyKey !== undefined &&
+      idempotencyKey.length > UploadService.maxIdempotencyKeyLength
+    ) {
+      throw new BadRequestException(
+        `X-Idempotency-Key must not exceed ${UploadService.maxIdempotencyKeyLength} characters`,
       );
     }
   }

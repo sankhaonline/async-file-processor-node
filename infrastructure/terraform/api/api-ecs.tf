@@ -33,6 +33,118 @@ resource "aws_cloudwatch_log_group" "ui" {
   }
 }
 
+resource "aws_s3_bucket" "alb_logs" {
+  count         = var.api_service_enabled ? 1 : 0
+  bucket        = "${var.project_name}-${var.environment}-${data.aws_caller_identity.current.account_id}-alb-logs"
+  force_destroy = true
+
+  tags = {
+    Project     = var.project_name
+    Environment = var.environment
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "alb_logs" {
+  count  = var.api_service_enabled ? 1 : 0
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "alb_logs" {
+  count  = var.api_service_enabled ? 1 : 0
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "alb_logs" {
+  count  = var.api_service_enabled ? 1 : 0
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "alb_logs" {
+  count  = var.api_service_enabled ? 1 : 0
+  bucket = aws_s3_bucket.alb_logs[0].id
+
+  rule {
+    id     = "expire-alb-access-logs"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      days = 30
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "alb_logs" {
+  count  = var.api_service_enabled ? 1 : 0
+  bucket = aws_s3_bucket.alb_logs[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = "logdelivery.elasticloadbalancing.amazonaws.com"
+        }
+        Action   = ["s3:GetBucketAcl"]
+        Resource = aws_s3_bucket.alb_logs[0].arn
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = data.aws_caller_identity.current.account_id
+          }
+        }
+      },
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = "logdelivery.elasticloadbalancing.amazonaws.com"
+        }
+        Action   = ["s3:PutObject"]
+        Resource = "${aws_s3_bucket.alb_logs[0].arn}/alb/AWSLogs/${data.aws_caller_identity.current.account_id}/*"
+        Condition = {
+          StringEquals = {
+            "aws:SourceAccount" = data.aws_caller_identity.current.account_id
+          }
+        }
+      },
+      {
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource = [
+          aws_s3_bucket.alb_logs[0].arn,
+          "${aws_s3_bucket.alb_logs[0].arn}/*"
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
+        }
+      }
+    ]
+  })
+
+  depends_on = [
+    aws_s3_bucket_public_access_block.alb_logs,
+    aws_s3_bucket_ownership_controls.alb_logs
+  ]
+}
+
 resource "aws_security_group" "api_alb" {
   count = var.api_service_enabled ? 1 : 0
 
@@ -129,6 +241,14 @@ resource "aws_lb" "api" {
   load_balancer_type = "application"
   security_groups    = [aws_security_group.api_alb[0].id]
   subnets            = [for zone in local.api_availability_zones : aws_subnet.api_public[zone].id]
+
+  access_logs {
+    bucket  = aws_s3_bucket.alb_logs[0].id
+    prefix  = "alb"
+    enabled = true
+  }
+
+  depends_on = [aws_s3_bucket_policy.alb_logs]
 
   tags = {
     Project     = var.project_name
@@ -289,6 +409,10 @@ resource "aws_ecs_task_definition" "api" {
         {
           name  = "APP_CORS_ALLOWED_ORIGIN"
           value = var.ui_origin
+        },
+        {
+          name  = "APP_RETENTION_DAYS"
+          value = tostring(data.terraform_remote_state.shared.outputs.retention_days)
         }
       ]
       logConfiguration = {
@@ -375,6 +499,10 @@ resource "aws_ecs_task_definition" "ui" {
         {
           name  = "PORT"
           value = "4000"
+        },
+        {
+          name  = "NG_ALLOWED_HOSTS"
+          value = var.ui_allowed_hosts
         }
       ]
       logConfiguration = {
@@ -387,6 +515,13 @@ resource "aws_ecs_task_definition" "ui" {
       }
     }
   ])
+
+  lifecycle {
+    precondition {
+      condition     = contains([for host in split(",", var.ui_allowed_hosts) : trimspace(host)], local.ui_origin_host)
+      error_message = "ui_allowed_hosts must include the hostname from ui_origin."
+    }
+  }
 }
 
 resource "aws_ecs_service" "ui" {

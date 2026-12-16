@@ -23,6 +23,7 @@ export interface JobRecord {
   retryCount: number;
   fileSizeBytes: number;
   processingLeaseUntilEpochSeconds?: number;
+  expiresAtEpochSeconds?: number;
 }
 
 export interface FileProcessingResult {

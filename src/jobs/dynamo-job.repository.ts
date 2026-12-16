@@ -46,6 +46,7 @@ export class DynamoJobRepository {
                   PK: mappingKey,
                   SK: 'METADATA',
                   jobId: job.jobId,
+                  expiresAtEpochSeconds: job.expiresAtEpochSeconds,
                 },
                 ConditionExpression: 'attribute_not_exists(PK)',
               },
@@ -376,6 +377,9 @@ function toJobRecord(value: unknown): JobRecord | undefined {
           processingLeaseUntilEpochSeconds:
             item.processingLeaseUntilEpochSeconds,
         }
+      : {}),
+    ...(typeof item.expiresAtEpochSeconds === 'number'
+      ? { expiresAtEpochSeconds: item.expiresAtEpochSeconds }
       : {}),
   };
 }

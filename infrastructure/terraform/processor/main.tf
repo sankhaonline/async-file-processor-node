@@ -324,6 +324,96 @@ resource "aws_cloudwatch_metric_alarm" "failure_handler_dlq" {
   }
 }
 
+resource "aws_cloudwatch_metric_alarm" "processor_failure_queue_age" {
+  alarm_name          = "${var.project_name}-${var.environment}-processor-failure-queue-age"
+  alarm_description   = "Processor failure messages have remained unprocessed for more than five minutes."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 1
+  threshold           = 300
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    QueueName = aws_sqs_queue.lambda_dlq.name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "processor_duration" {
+  alarm_name          = "${var.project_name}-${var.environment}-processor-duration"
+  alarm_description   = "Processor Lambda duration is approaching its 60-second timeout."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Duration"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 50000
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.processor.function_name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "processor_throttles" {
+  alarm_name          = "${var.project_name}-${var.environment}-processor-throttles"
+  alarm_description   = "Processor Lambda invocations are being throttled."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.processor.function_name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "failure_handler_duration" {
+  alarm_name          = "${var.project_name}-${var.environment}-failure-handler-duration"
+  alarm_description   = "Failure-handler Lambda duration is approaching its 30-second timeout."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Duration"
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 25000
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.dlq_processor.function_name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "failure_handler_throttles" {
+  alarm_name          = "${var.project_name}-${var.environment}-failure-handler-throttles"
+  alarm_description   = "Failure-handler Lambda invocations are being throttled."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    FunctionName = aws_lambda_function.dlq_processor.function_name
+  }
+}
+
 output "processor_lambda_name" {
   value = aws_lambda_function.processor.function_name
 }

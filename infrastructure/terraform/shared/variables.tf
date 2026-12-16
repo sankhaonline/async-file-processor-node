@@ -12,3 +12,14 @@ variable "environment" {
   type    = string
   default = "dev"
 }
+
+variable "retention_days" {
+  type        = number
+  description = "Days to retain uploaded files and DynamoDB job/idempotency records."
+  default     = 30
+
+  validation {
+    condition     = var.retention_days >= 1 && floor(var.retention_days) == var.retention_days
+    error_message = "retention_days must be a positive whole number."
+  }
+}
