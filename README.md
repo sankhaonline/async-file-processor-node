@@ -2,6 +2,34 @@
 
 TypeScript/NestJS rewrite of the Java backend. The existing Java implementation remains unchanged in the sibling [`async-file-processor-java`](../async-file-processor-java) project and is the behavior reference.
 
+## Architecture
+
+![Node.js and NestJS architecture diagram](docs/architecture.png)
+
+The [draw.io diagram](docs/architecture.drawio) is the editable source of truth.
+The old [Graphviz file](docs/architecture.dot) is a historical snapshot and is
+not kept in sync. The [detailed architecture notes](.github/modernize/assessment/engines/facts/architecture-diagram.md) include the component inventory and technology summary.
+
+After editing the diagram, export the PNG in draw.io with **File > Export as >
+PNG**, or use the draw.io desktop CLI from the project root:
+
+```powershell
+& 'C:\path\to\draw.io.exe' --export --format png --border 15 --scale 1.25 --output docs\architecture.png docs\architecture.drawio
+```
+
+The browser routes API requests through the ALB, not through the SSR service.
+S3 event delivery can begin before the upload response; the browser polls every
+three seconds until completion, failure, or a request error. Polling may overlap
+processing. An idempotent duplicate returns the existing job without an S3
+write, and upload failures take a separate error/rollback path. Green arrows
+show the normal flow, dashed red arrows show conditional failure paths, and
+dotted gray arrows show the optional API Gateway route.
+
+Malformed failure-destination messages now fail the Lambda invocation so SQS
+can retry and eventually redrive them to the handler DLQ. Such a message may not
+identify a job that can be marked failed; investigate DLQ messages and alarms.
+This behavior takes effect when the updated Lambda bundle is deployed.
+
 ## Highlights
 
 | Capability | Node.js implementation |

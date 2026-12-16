@@ -20,25 +20,32 @@ export async function handler(event: SqsEvent): Promise<void> {
 }
 
 async function processMessage(message: SqsRecord): Promise<void> {
-  let failureRecord: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    failureRecord = JSON.parse(message.body ?? '') as Record<string, unknown>;
+    parsed = JSON.parse(message.body ?? '') as unknown;
   } catch (error) {
     structuredLogger.error(
       `Unable to parse asynchronous failure message ${message.messageId ?? ''}`,
       error instanceof Error ? error.stack : String(error),
     );
-    return;
+    throw new Error('Unable to parse asynchronous failure message', {
+      cause: error,
+    });
   }
 
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(
+      `Failure message ${message.messageId ?? ''} is not an object`,
+    );
+  }
+  const failureRecord = parsed as Record<string, unknown>;
   const payload = failureRecord.requestPayload as
     { Records?: unknown[]; records?: unknown[] } | undefined;
   const records = payload?.Records ?? payload?.records;
-  if (!Array.isArray(records)) {
-    structuredLogger.error(
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error(
       `Failure message ${message.messageId ?? ''} does not contain S3 records`,
     );
-    return;
   }
 
   const requestContext = failureRecord.requestContext as
@@ -55,21 +62,19 @@ async function processMessage(message: SqsRecord): Promise<void> {
     `(functionError=${functionError})`;
 
   for (const value of records) {
-    const record = value as S3EventRecord;
-    const encodedKey = record.s3?.object?.key;
-    if (!encodedKey) {
-      structuredLogger.error(
+    const record = value as S3EventRecord | null;
+    const encodedKey = record?.s3?.object?.key;
+    if (typeof encodedKey !== 'string' || !encodedKey) {
+      throw new Error(
         `Failure message ${message.messageId ?? ''} contains a record without an object key`,
       );
-      continue;
     }
     const objectKey = decodeURIComponent(encodedKey.replace(/\+/g, ' '));
     const separator = objectKey.indexOf('/');
     if (separator <= 0) {
-      structuredLogger.error(
+      throw new Error(
         `Failure message ${message.messageId ?? ''} contains an invalid object key`,
       );
-      continue;
     }
     await markFailed(
       objectKey.slice(0, separator),

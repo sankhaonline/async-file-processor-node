@@ -1,0 +1,185 @@
+// Historical snapshot only. The maintained master is architecture.drawio.
+digraph NodeFileProcessingArchitecture {
+  graph [
+    layout=neato
+    bgcolor="#f8fafc"
+    pad=0.25
+    overlap=true
+    splines=line
+    outputorder=edgesfirst
+    fontname="Arial"
+    fontsize=20
+    labelloc="t"
+    label="Asynchronous File Processing System\nNode.js and NestJS architecture"
+  ];
+  node [shape=plain, fontname="Arial", pin=true];
+  edge [fontname="Arial", fontsize=11, color="#166534", fontcolor="#14532d", penwidth=1.8, arrowsize=0.75];
+
+  // neato -n2 does not draw cluster borders; this outline marks the AWS boundary.
+  cloud_boundary [pos="1016,375!", shape=box, fixedsize=true, width=22.1, height=10.2, label="", style="rounded", color="#94a3b8", penwidth=1.2];
+  cloud_label [pos="500,716!", label="AWS CLOUD - TERRAFORM-MANAGED RESOURCES", fontsize=12, fontcolor="#24344e"];
+  path_legend [pos="1400,710!", label=<
+    <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="0">
+      <TR><TD><FONT COLOR="#166534"><B>GREEN SOLID: NORMAL</B></FONT></TD>
+      <TD><FONT COLOR="#b91c1c"><B>RED DASHED: FAILURE</B></FONT></TD></TR>
+      <TR><TD><FONT COLOR="#166534">Green dashed: logical browser flow</FONT></TD>
+      <TD><FONT COLOR="#64748b">Gray dotted: optional route</FONT></TD></TR>
+    </TABLE>
+  >];
+
+  browser [pos="105,470!", label=<
+    <TABLE BORDER="1" COLOR="#93c5fd" CELLBORDER="0" CELLSPACING="0" CELLPADDING="8" BGCOLOR="#ffffff">
+      <TR><TD BGCOLOR="#2563eb"><FONT COLOR="#ffffff" POINT-SIZE="16"><B>WEB</B></FONT></TD>
+      <TD ALIGN="LEFT"><B>Browser client</B><BR/><FONT POINT-SIZE="9">Angular app, uploads and status</FONT></TD></TR>
+    </TABLE>
+  >];
+
+  subgraph cluster_aws {
+    label="AWS CLOUD - TERRAFORM-MANAGED RESOURCES";
+    labelloc="t";
+    fontname="Arial";
+    fontsize=13;
+    fontcolor="#24344e";
+    style="rounded,filled";
+    color="#9bacc3";
+    fillcolor="#eef3f8";
+    margin=20;
+
+    gateway [pos="340,365!", label=<
+      <TABLE BORDER="1" COLOR="#a78bfa" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/api-gateway.png"/></TD>
+        <TD ALIGN="LEFT"><B>API Gateway</B><BR/><FONT POINT-SIZE="9">Optional HTTP API proxy</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    alb [pos="570,470!", label=<
+      <TABLE BORDER="1" COLOR="#0ea5e9" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/alb.png"/></TD>
+        <TD ALIGN="LEFT"><B>Shared HTTPS ALB</B><BR/><FONT POINT-SIZE="9">UI default; /files and /jobs to API</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    ui_service [pos="820,555!", label=<
+      <TABLE BORDER="1" COLOR="#fbbf24" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/ecs.png"/></TD><TD><IMG SRC="docs/assets/angular.png"/></TD>
+        <TD ALIGN="LEFT"><B>Angular SSR UI</B><BR/><FONT POINT-SIZE="9">ECS Fargate service</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    api_service [pos="1100,470!", label=<
+      <TABLE BORDER="1" COLOR="#fbbf24" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/ecs.png"/></TD>
+        <TD><IMG SRC="docs/assets/nodejs.png"/></TD><TD><IMG SRC="docs/assets/nestjs.png"/></TD>
+        <TD ALIGN="LEFT"><B>NestJS API</B><BR/><FONT POINT-SIZE="9">Node.js 24 | NestJS 12</FONT><BR/><FONT POINT-SIZE="9">ECS Fargate</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    jobs [pos="1420,470!", label=<
+      <TABLE BORDER="1" COLOR="#60a5fa" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/dynamodb.png"/></TD>
+        <TD ALIGN="LEFT"><B>Amazon DynamoDB</B><BR/><FONT POINT-SIZE="9">PENDING, status, results; idempotency</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    bucket [pos="1100,320!", label=<
+      <TABLE BORDER="1" COLOR="#4ade80" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/s3.png"/></TD>
+        <TD ALIGN="LEFT"><B>Amazon S3</B><BR/><FONT POINT-SIZE="9">Private uploads bucket</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    processor [pos="1420,320!", label=<
+      <TABLE BORDER="1" COLOR="#fb923c" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/lambda.png"/></TD>
+        <TD ALIGN="LEFT"><B>Processor Lambda</B><BR/><FONT POINT-SIZE="9">Node.js 24 | claim and lease</FONT><BR/><FONT COLOR="#b91c1c" POINT-SIZE="9">F1. Claimed failure: PENDING / FAILED</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    failure_queue [pos="1670,320!", label=<
+      <TABLE BORDER="1" COLOR="#f472b6" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/sqs.png"/></TD>
+        <TD ALIGN="LEFT"><B>Failure destination</B><BR/><FONT COLOR="#b91c1c" POINT-SIZE="9">F2. SQS after retries / expiry</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    failure_handler [pos="1390,190!", label=<
+      <TABLE BORDER="1" COLOR="#fb923c" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/lambda.png"/></TD>
+        <TD ALIGN="LEFT"><B>Failure handler</B><BR/><FONT COLOR="#b91c1c" POINT-SIZE="9">F3. SQS delivery<BR/>F4. Marks eligible jobs FAILED</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    handler_dlq [pos="1670,190!", label=<
+      <TABLE BORDER="1" COLOR="#f472b6" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/sqs.png"/></TD>
+        <TD ALIGN="LEFT"><B>Failure handler DLQ</B><BR/><FONT POINT-SIZE="9">After five failed receives</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    ecr [pos="820,665!", label=<
+      <TABLE BORDER="1" COLOR="#7c3aed" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/ecr.png"/></TD>
+        <TD ALIGN="LEFT"><B>Amazon ECR</B><BR/><FONT POINT-SIZE="9">UI and API container images</FONT></TD></TR>
+      </TABLE>
+    >];
+
+    aws_brand [pos="1670,665!", label=<
+      <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0">
+        <TR><TD><IMG SRC="docs/assets/aws-logo.png"/></TD></TR>
+      </TABLE>
+    >];
+
+    correlation [pos="420,65!", label=<
+      <TABLE BORDER="1" COLOR="#93c5fd" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" BGCOLOR="#ffffff">
+        <TR><TD><B>Correlation ID middleware</B><BR/><FONT POINT-SIZE="9">Request tracing</FONT></TD></TR>
+      </TABLE>
+    >];
+    exception_filter [pos="650,65!", label=<
+      <TABLE BORDER="1" COLOR="#93c5fd" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" BGCOLOR="#ffffff">
+        <TR><TD><B>NestJS exception filter</B><BR/><FONT POINT-SIZE="9">API error responses</FONT></TD></TR>
+      </TABLE>
+    >];
+    iam_roles [pos="900,65!", label=<
+      <TABLE BORDER="1" COLOR="#94a3b8" CELLBORDER="0" CELLSPACING="0" CELLPADDING="7" BGCOLOR="#ffffff">
+        <TR><TD><B>IAM task and Lambda roles</B><BR/><FONT POINT-SIZE="9">Least-privilege access</FONT></TD></TR>
+      </TABLE>
+    >];
+    alarms [pos="1200,65!", label=<
+      <TABLE BORDER="1" COLOR="#94a3b8" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" BGCOLOR="#ffffff">
+        <TR><TD><IMG SRC="docs/assets/aws/cloudwatch-alarm.png"/></TD>
+        <TD ALIGN="LEFT"><B>CloudWatch logs and alarms</B><BR/><FONT POINT-SIZE="9">Errors, queue depth; optional SNS</FONT></TD></TR>
+      </TABLE>
+    >];
+    crosscutting [pos="420,120!", label="CROSS-CUTTING CONCERNS", fontsize=10, fontcolor="#334155"];
+    polling_note [pos="690,230!", label=<
+      <TABLE BORDER="1" COLOR="#166534" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="#f0fdf4">
+        <TR><TD ALIGN="LEFT"><FONT COLOR="#14532d"><B>POLLING AND STATUS</B></FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="10">Starts after jobId, repeats every 3 seconds and may<BR ALIGN="LEFT"/>run while processing; stops on DONE, FAILED or error.</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="10">The status API can mark an expired final attempt FAILED.</FONT></TD></TR>
+      </TABLE>
+    >];
+    event_label [pos="1260,365!", label="7. ObjectCreated", fontsize=11, fontcolor="#14532d"];
+    read_label [pos="1260,275!", label="9. HEAD / GET file", fontsize=11, fontcolor="#14532d"];
+    failure_bend_1 [pos="1555,190!", shape=point, width=0.01, height=0.01, label="", style=invis];
+    failure_bend_2 [pos="1555,410!", shape=point, width=0.01, height=0.01, label="", style=invis];
+  }
+
+  browser -> alb [label="1. HTTPS"];
+  browser -> gateway [label="Optional API", style=dotted, color="#64748b", fontcolor="#475569"];
+  gateway -> alb [label="If ALB is API origin", style=dotted, color="#64748b", fontcolor="#475569"];
+  alb -> ui_service [label="2. UI route"];
+  alb -> api_service [label="/files and /jobs"];
+  ui_service -> api_service [label="3. POST /files / 6. jobId\n11. GET /jobs / 13. status\nLogical: browser via ALB (not SSR proxy)", dir=both, style=dashed, fontsize=11];
+  api_service -> jobs [label="4. create\n12. read / update", dir=both];
+  api_service -> bucket [label="5. PutObject"];
+  bucket:ne -> processor:nw;
+  processor:sw -> bucket:se;
+  processor -> jobs [label="8. Claim\n10. Save result"];
+  processor:ne -> jobs:se [color="#b91c1c", style=dashed];
+  processor -> failure_queue [color="#b91c1c", style=dashed];
+  failure_queue -> failure_handler [color="#b91c1c", style=dashed];
+  failure_handler -> failure_bend_1 [color="#b91c1c", arrowhead=none, style=dashed];
+  failure_bend_1 -> failure_bend_2 [color="#b91c1c", arrowhead=none, style=dashed];
+  failure_bend_2 -> jobs:se [color="#b91c1c", style=dashed];
+  failure_queue -> handler_dlq [label="F5. Five failed receives", style=dashed, color="#b91c1c", fontcolor="#991b1b"];
+}
