@@ -4,7 +4,7 @@ TypeScript/NestJS rewrite of the Java backend. The existing Java implementation 
 
 ## Architecture
 
-![Node.js and NestJS architecture diagram](docs/architecture.png)
+![Node.js architecture diagram](docs/node-architecture.drawio.png)
 
 The [draw.io diagram](docs/architecture.drawio) is the editable source of truth.
 The old [Graphviz file](docs/architecture.dot) is a historical snapshot and is
