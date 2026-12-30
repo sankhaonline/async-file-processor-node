@@ -52,10 +52,17 @@ resource "aws_iam_role_policy" "api_task" {
         Effect = "Allow"
         Action = [
           "s3:PutObject",
+          "s3:AbortMultipartUpload",
+          "s3:GetObject",
           "s3:DeleteObject",
           "s3:DeleteObjectVersion"
         ]
         Resource = "${data.terraform_remote_state.shared.outputs.uploads_bucket_arn}/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = data.terraform_remote_state.shared.outputs.uploads_bucket_arn
       },
       {
         Effect = "Allow"

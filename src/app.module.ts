@@ -7,8 +7,10 @@ import { JobsController } from './jobs/jobs.controller';
 import { DynamoJobRepository } from './jobs/dynamo-job.repository';
 import { FileValidationService } from './files/file-validation.service';
 import { UploadService } from './files/upload.service';
+import { MultipartUploadService } from './files/multipart-upload.service';
 import { JobService } from './jobs/job.service';
 import { HealthController } from './health/health.controller';
+import { OidcGuard } from './auth/oidc.guard';
 
 @Module({
   imports: [AwsClientsModule],
@@ -22,7 +24,9 @@ import { HealthController } from './health/health.controller';
     },
     FileValidationService,
     UploadService,
+    MultipartUploadService,
     JobService,
+    OidcGuard,
   ],
 })
 export class AppModule {}

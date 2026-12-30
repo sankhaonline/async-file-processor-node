@@ -22,6 +22,9 @@ vi.mock('@nestjs/swagger', async (importOriginal) => {
       setVersion() {
         return this;
       }
+      addBearerAuth() {
+        return this;
+      }
       build() {
         return { title: 'Async File Processor API', version: '1.0' };
       }

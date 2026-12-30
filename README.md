@@ -37,22 +37,53 @@ This behavior takes effect when the updated Lambda bundle is deployed.
 | Capability | Node.js implementation |
 |---|---|
 | API runtime | Node.js 24 LTS, TypeScript, NestJS 12 |
-| Uploads | CSV, JSON, JSONL, and UTF-8 text up to 9 MiB |
+| Uploads | Direct multipart/form-data uploads up to 9 MiB; authenticated presigned S3 multipart uploads up to 1 GiB |
 | Persistence | Existing S3 bucket and DynamoDB single-table schema |
 | Processing | S3-triggered Lambda; SQS failure-destination handler |
-| Local development | Docker S3Mock and DynamoDB Local, plus a local S3-event worker |
-| Idempotency | Atomic DynamoDB transaction keyed by SHA-256 of `X-Idempotency-Key` |
+| Local development | Docker S3Mock, DynamoDB Local and Keycloak, plus a local S3-event worker |
+| Idempotency | Atomic DynamoDB transaction scoped to the authenticated owner and `X-Idempotency-Key` |
 
 ## API
 
 | Method | Path | Behavior |
 |---|---|---|
 | `POST` | `/files` | Multipart upload with field `file`; optional `X-Idempotency-Key` |
+| `POST` | `/files/multipart/initiate` | Reserve a job and create an S3 multipart upload |
+| `POST` | `/files/multipart/{jobId}/parts` | Return presigned PUT URLs for requested part numbers |
+| `POST` | `/files/multipart/{jobId}/complete` | Complete the upload with ordered part numbers and ETags |
+| `DELETE` | `/files/multipart/{jobId}` | Abort an active multipart upload |
 | `GET` | `/jobs/{jobId}` | Current job status, result, and error |
 | `GET` | `/actuator/health` | ECS/ALB health probe (target health check; not routed publicly) |
 | `GET` | `/swagger-ui.html` | OpenAPI UI (non-production only) |
 
-The upload response contains `jobId`, `status`, and `correlationId`. Job statuses are `PENDING`, `PROCESSING`, `DONE`, and `FAILED`. The DynamoDB schema is unchanged: job rows use `PK=JOB#{jobId}`, `SK=METADATA`; idempotency rows use `PK=IDEMPOTENCY#{sha256}`, `SK=METADATA`. Both item types include `expiresAtEpochSeconds` and expire after 30 days by default.
+`/files` and `/jobs` require a bearer access token. Jobs and idempotency keys
+are scoped to the token issuer and subject. Requests for another user's job
+and for legacy jobs without an owner receive `404`. The health endpoint remains
+public for the load balancer.
+
+The upload response contains `jobId`, `status`, and `correlationId`. Job statuses are `PENDING`, `PROCESSING`, `DONE`, and `FAILED`. Job rows use `PK=JOB#{jobId}`, `SK=METADATA`; idempotency rows use `PK=IDEMPOTENCY#{sha256}`, `SK=METADATA`. Both item types include `expiresAtEpochSeconds` and expire after 30 days by default. Job rows additionally use temporary upload-reservation and processing-claim attributes.
+
+### Authentication configuration
+
+The local default is the Keycloak realm
+`http://localhost:8081/realms/fileprocessor` with API audience
+`fileprocessor-api`. Set `APP_AUTH_ISSUER` and `APP_AUTH_AUDIENCE` to override
+those values. Production requires both explicitly and requires an HTTPS issuer.
+This OIDC mode expects a Keycloak-compatible JWKS endpoint at
+`/protocol/openid-connect/certs` and RS256-signed access tokens carrying the
+configured audience.
+
+For Cognito, set `APP_AUTH_PROVIDER=cognito`, `APP_AUTH_ISSUER` to the user
+pool issuer, `APP_AUTH_CLIENT_ID` to the app client ID, and
+`APP_AUTH_REQUIRED_SCOPE` to the required resource-server scope. Cognito
+tokens must have `token_use=access`, the configured `client_id`, and that
+scope. All modes validate the signature, issuer, expiration, and subject.
+Configuration or key-service errors fail closed. Provisioning Cognito and
+testing a deployment against AWS are still pending. Before enabling the Node
+ECS API, configure the corresponding API Terraform variables `auth_provider`,
+`auth_issuer`, and either `auth_audience` (OIDC) or `auth_client_id` and
+`auth_required_scope` (Cognito). The stack does not create an identity
+provider or configure the browser client.
 
 ### Input rules
 
@@ -63,12 +94,44 @@ The upload response contains `jobId`, `status`, and `correlationId`. Job statuse
 | JSONL | Counts valid records and malformed/invalid lines |
 | Text | Counts Unicode word tokens and returns up to five most frequent tokens |
 
-Uploads must be non-empty, valid UTF-8, and no larger than 9 MiB. File extensions are case-insensitive; MIME types are also checked. Idempotency keys identify a logical upload and should not be reused for a different file.
+CSV `sum` and `average` are decimal strings; the average is rounded to 34
+significant digits using half-even rounding. Counts remain numbers.
+
+Direct `/files` uploads must be non-empty, valid UTF-8, and no larger than 9 MiB; the Multer/direct-request limit remains 9 MiB. Files larger than 9 MiB and no larger than 1 GiB use the multipart lifecycle. Multipart initiation validates the file name, MIME type, and declared byte size; UTF-8 is validated incrementally by the processor after S3 completion. File extensions are case-insensitive. Idempotency keys identify a logical upload and should not be reused for different content.
 `X-Idempotency-Key` is limited to 200 characters.
+CSV, JSON, JSON Lines, and text objects are parsed from an S3 byte stream and aggregated
+incrementally, avoiding a full-object byte or string buffer for 1 GiB uploads.
+
+Multipart clients initiate with `{fileName,fileSizeBytes,contentType}`, then send
+up to 100 part numbers at a time to the signing endpoint. Each part is 16 MiB
+except the last; PUT each returned URL directly to S3 and retain the response
+`ETag`. Complete with all parts in order as `{parts:[{partNumber,eTag}]}` or
+abort the session. Presigned part URLs expire after 15 minutes, while the
+server-side session defaults to 24 hours; request fresh part URLs before they
+expire and complete or abort within the session lifetime. All lifecycle
+operations are scoped to the authenticated owner.
+
+### Upload and processing recovery
+
+The API creates the job with an upload reservation before writing to S3: five minutes for direct uploads and 24 hours by default for multipart sessions. A duplicate direct request while the reservation is active receives `503`; a duplicate multipart initiation with the same owner-scoped key resumes the existing session. A status lookup or duplicate upload after the deadline checks S3: an existing object releases the reservation; a confirmed missing object aborts any incomplete multipart upload and marks the still-pending job `FAILED`. A duplicate of a failed job returns `409`; use a new key for a new attempt. Reconciliation is on demand, not scheduled. A late upload whose reservation was failed does not report success.
+
+The recovery update checks the reservation and processing-attempt count atomically. S3 access or transient errors are surfaced rather than mistaken for missing objects. Rows created before reservations were introduced lack the marker and retain their prior behavior; investigate already-stranded legacy jobs separately. In local mode, recovery of an existing object also replays the synthetic processing event; the local worker queue is in memory and is not durable across worker restarts.
+
+Each processing claim has a unique token. Completion and failure writes require `PROCESSING` status and the matching token, preventing an old worker from overwriting a newer claim. Upload rollback first conditionally fails only a pending job with no processing attempts, then deletes its uploaded object version; it does not delete an object after processing has begun. Cleanup is best-effort, and ambiguous failures or late uploads can leave an object behind.
+
+The API role needs multipart abort, `s3:GetObject`, and bucket-scoped `s3:ListBucket` alongside write permissions: S3 may return `403` instead of `404` for a missing object without list permission. Completed job records store the S3 object version. S3-event processing and S3 reads select that version, so stale events cannot process a later or different object version. The upload bucket also exposes `ETag` and permits browser `PUT` from configured CORS origins. Apply the API IAM and shared CORS changes before deploying the updated API. Deploy updated processors before relying on token and version fencing, and allow old invocations to finish.
 
 ## Local setup
 
 Prerequisites: Docker Desktop with Linux containers, Docker Compose, and Node.js 24.x.
+
+The Java sibling includes the
+[local Keycloak provider](../async-file-processor-java/local/keycloak-compose.yml).
+Start it with `local\setup-keycloak.ps1` in that project. The Angular UI does
+now obtains, refreshes, and sends access tokens through the authorization-code
+flow with PKCE. The Java and Node APIs both enforce owner-scoped bearer-token
+access. The UI's checked-in runtime configuration targets this local Keycloak
+realm; replace it before a deployed build.
 
 1. Start Docker Desktop and verify it is ready:
 
@@ -123,20 +186,32 @@ Prerequisites: Docker Desktop with Linux containers, Docker Compose, and Node.js
    npm run start:prod
    ```
 
-6. Verify health and upload a sample:
+6. Browser testing through the Angular UI:
+
+   Start the UI from `D:\IdeaProjects\fileprocessor-ui` with `npm start`, open
+   `http://localhost:4200`, sign in with the local Keycloak user, and upload a
+   sample. The login callback redirects to the same origin and the UI forwards
+   the access token to the API.
+
+   For command-line verification, obtain a Keycloak access token using the
+   authorization-code flow with PKCE
+   for the `fileprocessor-ui` client and its configured callback URI. Keep the
+   token private, assign it to `$accessToken` in the current PowerShell
+   session, and verify health and upload a sample:
 
    ```powershell
    Invoke-RestMethod http://localhost:8080/actuator/health
-   $uploadJson = curl.exe -sS -F "file=@D:\IdeaProjects\async-file-processor-java\local\db-verification-sample.txt" `
+   $uploadJson = curl.exe -sS -H "Authorization: Bearer $accessToken" -F "file=@D:\IdeaProjects\async-file-processor-java\local\db-verification-sample.txt" `
      http://localhost:8080/files
    $upload = $uploadJson | ConvertFrom-Json
    $upload
-   Invoke-RestMethod "http://localhost:8080/jobs/$($upload.jobId)"
+   Invoke-RestMethod "http://localhost:8080/jobs/$($upload.jobId)" -Headers @{ Authorization = "Bearer $accessToken" }
    ```
 
    The job should reach `DONE` and include the text word-count result. The API responds before processing finishes; if the immediate status is `PENDING` or `PROCESSING`, query again after a short wait.
 
-7. Start the Angular UI from `D:\IdeaProjects\fileprocessor-ui` with `npm start` if you want to test the browser upload flow. The UI should target `http://localhost:8080`.
+7. Upload a file larger than 9 MiB through the UI to exercise the presigned
+   multipart path. Uploads above 1 GiB should be rejected before initiation.
 
 The local stack uses S3Mock and DynamoDB Local, not LocalStack. Because S3Mock has no bucket notifications, the API posts an S3-shaped event to the local worker. This worker invokes the same processing handler used by Lambda.
 
@@ -159,7 +234,9 @@ docker stop fileprocessor-s3mock fileprocessor-dynamodb-local
 | `LOCAL_PROCESSING_EVENT_ENDPOINT` | unset | Optional local worker URL, normally `http://localhost:9001/events` |
 | `LOCAL_PROCESSOR_PORT` | `9001` | Local worker listen port |
 | `MAXIMUM_RETRIES` | `2` | Retry count after initial processing attempt |
-| `MAX_FILE_SIZE_BYTES` | `10485760` | Processor-side maximum object size |
+| `MAX_FILE_SIZE_BYTES` | `1073741824` | Processor-side maximum object size |
+| `APP_MULTIPART_SESSION_SECONDS` | `86400` | Server-tracked multipart upload session lifetime |
+| `PROCESSING_LEASE_SECONDS` | `960` | Processor claim lease; must exceed the Lambda execution timeout |
 | `APP_RETENTION_DAYS` | `30` | Retention period written to job/idempotency TTL attributes |
 | `APP_CORS_ALLOWED_ORIGIN` | `http://localhost:4200` | Exact allowed browser origin |
 
@@ -179,6 +256,20 @@ npm run build:release
 ```
 
 `npm run build:lambdas` bundles `dist/lambda/processor.js` and `dist/lambda/failure-handler.js` for Node.js 24.
+
+The reservation integration tests are skipped by default. With DynamoDB Local
+and S3Mock running on the local setup ports, run them in a separate PowerShell
+window:
+
+```powershell
+$env:UPLOAD_INTEGRATION_TEST = 'true'
+$env:DYNAMODB_ENDPOINT = 'http://127.0.0.1:8000'
+$env:S3_ENDPOINT = 'http://127.0.0.1:9090'
+npm test -- src\jobs\upload-reservation.integration.spec.ts
+```
+
+The tests accept only localhost endpoints and create and remove their own
+table and bucket using dummy credentials.
 
 ## AWS deployment
 

@@ -53,6 +53,41 @@ variable "api_service_enabled" {
   default     = false
 }
 
+variable "auth_provider" {
+  type        = string
+  description = "Token validation mode: oidc for Keycloak-compatible providers, or cognito."
+  default     = "oidc"
+
+  validation {
+    condition     = contains(["oidc", "cognito"], var.auth_provider)
+    error_message = "auth_provider must be oidc or cognito."
+  }
+}
+
+variable "auth_issuer" {
+  type        = string
+  description = "HTTPS token issuer URL without a trailing slash."
+  default     = ""
+}
+
+variable "auth_audience" {
+  type        = string
+  description = "Required API audience for OIDC access tokens."
+  default     = ""
+}
+
+variable "auth_client_id" {
+  type        = string
+  description = "Cognito app client ID."
+  default     = ""
+}
+
+variable "auth_required_scope" {
+  type        = string
+  description = "Required Cognito resource-server scope."
+  default     = ""
+}
+
 variable "ui_cdn_enabled" {
   type        = bool
   description = "Whether to host the prerendered Angular UI in private S3 behind CloudFront."
@@ -110,6 +145,17 @@ variable "api_task_memory" {
   type        = number
   description = "Fargate task memory in MiB for api-service."
   default     = 1024
+}
+
+variable "multipart_upload_session_seconds" {
+  type        = number
+  description = "Lifetime of a server-tracked S3 multipart upload session."
+  default     = 86400
+
+  validation {
+    condition     = var.multipart_upload_session_seconds >= 900 && floor(var.multipart_upload_session_seconds) == var.multipart_upload_session_seconds
+    error_message = "multipart_upload_session_seconds must be a whole number of at least 900."
+  }
 }
 
 variable "api_desired_count" {

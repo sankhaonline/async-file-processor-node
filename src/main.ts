@@ -28,8 +28,13 @@ async function bootstrap(): Promise<void> {
 
   app.enableCors({
     origin: allowedOrigin,
-    methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'X-Idempotency-Key', 'X-Correlation-Id'],
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+      'Authorization',
+      'Content-Type',
+      'X-Idempotency-Key',
+      'X-Correlation-Id',
+    ],
     exposedHeaders: ['X-Correlation-Id'],
     maxAge: 3600,
   });
@@ -40,6 +45,7 @@ async function bootstrap(): Promise<void> {
     const swaggerConfig = new DocumentBuilder()
       .setTitle('Async File Processor API')
       .setVersion('1.0')
+      .addBearerAuth()
       .build();
     SwaggerModule.setup(
       'swagger-ui.html',

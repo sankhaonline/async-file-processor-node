@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { S3Client } from '@aws-sdk/client-s3';
@@ -29,6 +30,7 @@ describe('UploadService', () => {
     const repository = {
       saveWithIdempotency: vi.fn().mockResolvedValue({
         jobId: 'job-failed',
+        ownerId: 'owner-1',
         status: 'FAILED',
         correlationId: 'correlation-1',
       }),
@@ -44,7 +46,7 @@ describe('UploadService', () => {
     } as Express.Multer.File;
 
     await expect(
-      service.upload(file, 'upload-key', 'correlation-1'),
+      service.upload(file, 'upload-key', 'correlation-1', 'owner-1'),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(send).not.toHaveBeenCalled();
   });
@@ -63,7 +65,7 @@ describe('UploadService', () => {
     } as Express.Multer.File;
 
     await expect(
-      service.upload(file, 'x'.repeat(201), 'correlation-1'),
+      service.upload(file, 'x'.repeat(201), 'correlation-1', 'owner-1'),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(validate).toHaveBeenCalledWith(file);
   });
@@ -77,13 +79,16 @@ describe('UploadService', () => {
     const send = mockS3Send().mockResolvedValue({ VersionId: 'version-1' });
     const service = new UploadService(
       { send } as unknown as S3Client,
-      { save } as unknown as DynamoJobRepository,
+      {
+        save,
+        finishUploadReservation: vi.fn().mockResolvedValue(true),
+      } as unknown as DynamoJobRepository,
       { validate },
     );
     const file = makeFile();
 
     await expect(
-      service.upload(file, undefined, 'corr-1'),
+      service.upload(file, undefined, 'corr-1', 'owner-1'),
     ).resolves.toMatchObject({
       status: 'PENDING',
       correlationId: 'corr-1',
@@ -109,6 +114,7 @@ describe('UploadService', () => {
   it('returns an existing non-failed idempotent job without uploading', async () => {
     const saveWithIdempotency = vi.fn().mockResolvedValue({
       jobId: 'existing-job',
+      ownerId: 'owner-1',
       status: 'DONE',
       correlationId: 'existing-correlation',
     });
@@ -120,7 +126,7 @@ describe('UploadService', () => {
     );
 
     await expect(
-      service.upload(makeFile(), 'retry-key', 'corr-new'),
+      service.upload(makeFile(), 'retry-key', 'corr-new', 'owner-1'),
     ).resolves.toEqual({
       jobId: 'existing-job',
       status: 'DONE',
@@ -129,20 +135,86 @@ describe('UploadService', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('asks duplicate active uploads to retry without uploading', async () => {
+    const send = mockS3Send();
+    const service = new UploadService(
+      { send } as unknown as S3Client,
+      {
+        saveWithIdempotency: vi.fn().mockResolvedValue({
+          jobId: 'existing',
+          ownerId: 'owner-1',
+          status: 'PENDING',
+          uploadReservationUntilEpochSeconds:
+            Math.floor(Date.now() / 1000) + 60,
+        }),
+      } as unknown as DynamoJobRepository,
+      { validate: vi.fn() },
+    );
+    await expect(
+      service.upload(makeFile(), 'key', 'corr', 'owner-1'),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not report success when the reservation expired during the upload', async () => {
+    const send = mockS3Send().mockResolvedValue({ VersionId: 'version' });
+    const service = new UploadService(
+      { send } as unknown as S3Client,
+      {
+        save: vi.fn().mockResolvedValue(undefined),
+        finishUploadReservation: vi.fn().mockResolvedValue(false),
+        findById: vi.fn().mockResolvedValue({ status: 'FAILED' }),
+        markFailedAfterUploadError: vi.fn().mockResolvedValue(false),
+      } as unknown as DynamoJobRepository,
+      { validate: vi.fn() },
+    );
+    await expect(
+      service.upload(makeFile(), undefined, 'corr', 'owner-1'),
+    ).rejects.toBeInstanceOf(InternalServerErrorException);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles an expired duplicate before reporting its failed attempt', async () => {
+    const resolveExpiredUpload = vi.fn().mockResolvedValue(true);
+    const service = new UploadService(
+      {
+        send: vi.fn().mockRejectedValue({ $metadata: { httpStatusCode: 404 } }),
+      } as unknown as S3Client,
+      {
+        saveWithIdempotency: vi.fn().mockResolvedValue({
+          jobId: 'old',
+          ownerId: 'owner-1',
+          fileName: 'sample.txt',
+          status: 'PENDING',
+          retryCount: 0,
+          uploadReservationUntilEpochSeconds: 1,
+        }),
+        resolveExpiredUpload,
+        findById: vi.fn().mockResolvedValue({ jobId: 'old', status: 'FAILED' }),
+      } as unknown as DynamoJobRepository,
+      { validate: vi.fn() },
+    );
+    await expect(
+      service.upload(makeFile(), 'key', 'corr', 'owner-1'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(resolveExpiredUpload).toHaveBeenCalledWith('old', 1, true, 0);
+  });
+
   it('marks a persisted job failed when S3 upload fails', async () => {
-    const markFailedAfterUploadError = vi.fn().mockResolvedValue(undefined);
+    const markFailedAfterUploadError = vi.fn().mockResolvedValue(true);
     const send = mockS3Send().mockRejectedValue(new Error('S3 unavailable'));
     const service = new UploadService(
       { send } as unknown as S3Client,
       {
         save: vi.fn().mockResolvedValue(undefined),
+        finishUploadReservation: vi.fn().mockResolvedValue(true),
         markFailedAfterUploadError,
       } as unknown as DynamoJobRepository,
       { validate: vi.fn() },
     );
 
     await expect(
-      service.upload(makeFile(), undefined, 'corr-1'),
+      service.upload(makeFile(), undefined, 'corr-1', 'owner-1'),
     ).rejects.toBeInstanceOf(InternalServerErrorException);
     expect(markFailedAfterUploadError).toHaveBeenCalledWith(
       expect.any(String),
@@ -160,7 +232,7 @@ describe('UploadService', () => {
       .fn<typeof globalThis.fetch>()
       .mockResolvedValue(new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
-    const markFailedAfterUploadError = vi.fn().mockResolvedValue(undefined);
+    const markFailedAfterUploadError = vi.fn().mockResolvedValue(true);
     const send = mockS3Send()
       .mockResolvedValueOnce({ VersionId: 'version-2' })
       .mockResolvedValueOnce({});
@@ -168,13 +240,14 @@ describe('UploadService', () => {
       { send } as unknown as S3Client,
       {
         save: vi.fn().mockResolvedValue(undefined),
+        finishUploadReservation: vi.fn().mockResolvedValue(true),
         markFailedAfterUploadError,
       } as unknown as DynamoJobRepository,
       { validate: vi.fn() },
     );
 
     await expect(
-      service.upload(makeFile(), undefined, 'corr-1'),
+      service.upload(makeFile(), undefined, 'corr-1', 'owner-1'),
     ).rejects.toBeInstanceOf(InternalServerErrorException);
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:9001/events');
@@ -201,9 +274,7 @@ describe('UploadService', () => {
       'fetch',
       vi.fn().mockResolvedValue({ ok: false, status: 500 }),
     );
-    const send = mockS3Send()
-      .mockResolvedValueOnce({ VersionId: 'version-3' })
-      .mockRejectedValueOnce(new Error('delete denied'));
+    const send = mockS3Send().mockResolvedValueOnce({ VersionId: 'version-3' });
     const markFailedAfterUploadError = vi
       .fn()
       .mockRejectedValue(new Error('database unavailable'));
@@ -211,16 +282,43 @@ describe('UploadService', () => {
       { send } as unknown as S3Client,
       {
         save: vi.fn().mockResolvedValue(undefined),
+        finishUploadReservation: vi.fn().mockResolvedValue(true),
         markFailedAfterUploadError,
       } as unknown as DynamoJobRepository,
       { validate: vi.fn() },
     );
 
     await expect(
-      service.upload(makeFile(), undefined, 'corr-1'),
+      service.upload(makeFile(), undefined, 'corr-1', 'owner-1'),
     ).rejects.toBeInstanceOf(InternalServerErrorException);
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
     expect(markFailedAfterUploadError).toHaveBeenCalledOnce();
+  });
+
+  it('does not delete an object after processing has already started', async () => {
+    vi.stubEnv(
+      'LOCAL_PROCESSING_EVENT_ENDPOINT',
+      'http://localhost:9001/events',
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 500 }),
+    );
+    const send = mockS3Send().mockResolvedValue({ VersionId: 'version-1' });
+    const service = new UploadService(
+      { send } as unknown as S3Client,
+      {
+        save: vi.fn().mockResolvedValue(undefined),
+        finishUploadReservation: vi.fn().mockResolvedValue(true),
+        markFailedAfterUploadError: vi.fn().mockResolvedValue(false),
+      } as unknown as DynamoJobRepository,
+      { validate: vi.fn() },
+    );
+
+    await expect(
+      service.upload(makeFile(), undefined, 'corr-1', 'owner-1'),
+    ).rejects.toBeInstanceOf(InternalServerErrorException);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('uses the retention override and rejects invalid retention configuration', async () => {
@@ -230,10 +328,13 @@ describe('UploadService', () => {
       .mockResolvedValue(undefined);
     const service = new UploadService(
       { send: mockS3Send().mockResolvedValue({}) } as unknown as S3Client,
-      { save } as unknown as DynamoJobRepository,
+      {
+        save,
+        finishUploadReservation: vi.fn().mockResolvedValue(true),
+      } as unknown as DynamoJobRepository,
       { validate: vi.fn() },
     );
-    await service.upload(makeFile(), '  ', 'corr-1');
+    await service.upload(makeFile(), '  ', 'corr-1', 'owner-1');
     expect(save.mock.calls[0]?.[0].expiresAtEpochSeconds).toBeTypeOf('number');
 
     vi.stubEnv('APP_RETENTION_DAYS', '0');
@@ -243,7 +344,7 @@ describe('UploadService', () => {
       { validate: vi.fn() },
     );
     await expect(
-      invalidService.upload(makeFile(), undefined, 'corr-1'),
+      invalidService.upload(makeFile(), undefined, 'corr-1', 'owner-1'),
     ).rejects.toThrow('APP_RETENTION_DAYS must be a positive integer');
   });
 });

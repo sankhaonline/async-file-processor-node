@@ -1,5 +1,10 @@
+export const DIRECT_UPLOAD_MAX_FILE_SIZE_BYTES = 9 * 1024 * 1024;
+export const MAX_UPLOAD_FILE_SIZE_BYTES = 1024 * 1024 * 1024;
+export const MULTIPART_PART_SIZE_BYTES = 16 * 1024 * 1024;
+export const PRESIGNED_UPLOAD_EXPIRY_SECONDS = 15 * 60;
+
 export const UPLOAD_MULTIPART_LIMITS = {
-  fileSize: 9 * 1024 * 1024,
+  fileSize: DIRECT_UPLOAD_MAX_FILE_SIZE_BYTES,
   files: 1,
   fields: 0,
   parts: 1,

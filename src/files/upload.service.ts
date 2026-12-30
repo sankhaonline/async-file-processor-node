@@ -8,6 +8,7 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import {
   PutObjectCommand,
@@ -18,6 +19,7 @@ import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
 import { FileValidationService } from './file-validation.service';
 import { configuredResourceName } from '../common/resource-config';
+import { UploadReservation } from '../jobs/upload-reservation';
 
 export interface UploadResponse {
   jobId: string;
@@ -30,6 +32,7 @@ export class UploadService {
   private static readonly maxIdempotencyKeyLength = 200;
 
   private readonly logger = new Logger(UploadService.name);
+  private readonly reservation: UploadReservation;
   private readonly bucketName = configuredResourceName(
     process.env.APP_S3_BUCKET?.trim() || process.env.S3_BUCKET?.trim(),
     'APP_S3_BUCKET',
@@ -40,19 +43,24 @@ export class UploadService {
     @Inject(S3_CLIENT) private readonly s3: S3Client,
     private readonly repository: DynamoJobRepository,
     private readonly validator: FileValidationService,
-  ) {}
+  ) {
+    this.reservation = new UploadReservation(repository, s3);
+  }
 
   async upload(
     file: Express.Multer.File | undefined,
     idempotencyKey: string | undefined,
     correlationId: string,
+    ownerId: string,
   ): Promise<UploadResponse> {
+    if (!ownerId) throw new Error('Authenticated owner is required');
     this.validator.validate(file);
     this.validateIdempotencyKey(idempotencyKey);
 
     const jobId = randomUUID();
     const objectKey = `${jobId}/${file.originalname}`;
     const now = new Date().toISOString();
+    const reservationDeadline = Math.floor(Date.now() / 1000) + 300;
     const retentionDays = this.positiveIntegerEnvironment(
       'APP_RETENTION_DAYS',
       30,
@@ -63,12 +71,15 @@ export class UploadService {
       jobId,
       fileName: file.originalname,
       correlationId,
+      ownerId,
       ...(idempotencyKey?.trim() ? { idempotencyKey } : {}),
       status: 'PENDING',
       createdAt: now,
       updatedAt: now,
       retryCount: 0,
+      uploadReservationUntilEpochSeconds: reservationDeadline,
       fileSizeBytes: file.size,
+      uploadMode: 'DIRECT',
       expiresAtEpochSeconds:
         Math.floor(Date.now() / 1000) + retentionDays * 24 * 60 * 60,
     };
@@ -78,11 +89,23 @@ export class UploadService {
     let uploadedVersionId: string | undefined;
     try {
       if (job.idempotencyKey) {
-        const existing = await this.repository.saveWithIdempotency(job);
+        let existing = await this.repository.saveWithIdempotency(job);
         if (existing) {
+          if (existing.ownerId !== ownerId) {
+            throw new Error('Idempotency mapping owner mismatch');
+          }
+          existing = await this.reservation.reconcile(existing);
           if (existing.status === 'FAILED') {
             throw new ConflictException(
               'This idempotency key belongs to a failed upload. Retry to start a new upload attempt.',
+            );
+          }
+          if (
+            existing.status === 'PENDING' &&
+            existing.uploadReservationUntilEpochSeconds !== undefined
+          ) {
+            throw new ServiceUnavailableException(
+              'Upload is still being prepared. Retry with the same idempotency key.',
             );
           }
           this.logger.log(
@@ -110,10 +133,35 @@ export class UploadService {
       uploadedVersionId = uploadResult.VersionId;
       uploaded = true;
 
-      await this.publishLocalProcessingEvent(objectKey);
+      if (
+        !(await this.repository.finishUploadReservation(
+          jobId,
+          reservationDeadline,
+          uploadedVersionId,
+        ))
+      ) {
+        const current = await this.repository.findById(jobId);
+        if (
+          !current ||
+          current.status === 'FAILED' ||
+          (current.status === 'PENDING' &&
+            current.uploadReservationUntilEpochSeconds !== undefined)
+        ) {
+          throw new Error(
+            'Upload reservation expired before the upload completed',
+          );
+        }
+      }
+      await this.reservation.publishLocalProcessingEvent(
+        objectKey,
+        uploadedVersionId,
+      );
       return { jobId, status: 'PENDING', correlationId };
     } catch (error) {
-      if (error instanceof ConflictException) {
+      if (
+        error instanceof ConflictException ||
+        error instanceof ServiceUnavailableException
+      ) {
         throw error;
       }
       this.logger.error(
@@ -129,42 +177,6 @@ export class UploadService {
     }
   }
 
-  private async publishLocalProcessingEvent(objectKey: string): Promise<void> {
-    const endpoint = process.env.LOCAL_PROCESSING_EVENT_ENDPOINT;
-    if (!endpoint?.trim()) {
-      return;
-    }
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        Records: [
-          {
-            eventVersion: '2.1',
-            eventSource: 'aws:s3',
-            awsRegion: process.env.AWS_REGION ?? 'eu-central-1',
-            eventTime: new Date().toISOString(),
-            eventName: 'ObjectCreated:Put',
-            s3: {
-              s3SchemaVersion: '1.0',
-              bucket: {
-                name: this.bucketName,
-                arn: `arn:aws:s3:::${this.bucketName}`,
-              },
-              object: { key: encodeURIComponent(objectKey) },
-            },
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `Local processor event endpoint returned HTTP ${response.status}`,
-      );
-    }
-  }
-
   private async rollback(
     job: JobRecord,
     objectKey: string,
@@ -172,7 +184,23 @@ export class UploadService {
     uploadedVersionId: string | undefined,
     originalError: unknown,
   ): Promise<void> {
-    if (uploaded) {
+    let failed = false;
+    try {
+      const message =
+        originalError instanceof Error
+          ? originalError.message
+          : 'File upload failed';
+      failed = await this.repository.markFailedAfterUploadError(
+        job.jobId,
+        message,
+      );
+    } catch (statusError) {
+      this.logger.error(
+        `Unable to mark job ${job.jobId} as FAILED`,
+        statusError instanceof Error ? statusError.stack : String(statusError),
+      );
+    }
+    if (uploaded && failed) {
       try {
         await this.s3.send(
           new DeleteObjectCommand({
@@ -189,18 +217,6 @@ export class UploadService {
             : String(rollbackError),
         );
       }
-    }
-    try {
-      const message =
-        originalError instanceof Error
-          ? originalError.message
-          : 'File upload failed';
-      await this.repository.markFailedAfterUploadError(job.jobId, message);
-    } catch (statusError) {
-      this.logger.error(
-        `Unable to mark job ${job.jobId} as FAILED`,
-        statusError instanceof Error ? statusError.stack : String(statusError),
-      );
     }
   }
 

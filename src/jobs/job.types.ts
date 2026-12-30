@@ -14,6 +14,7 @@ export interface JobRecord {
   jobId: string;
   fileName: string;
   correlationId: string;
+  ownerId?: string;
   idempotencyKey?: string;
   status: JobStatus;
   errorMessage?: string;
@@ -22,11 +23,18 @@ export interface JobRecord {
   updatedAt: string;
   retryCount: number;
   fileSizeBytes: number;
+  contentType?: string;
+  uploadMode?: 'DIRECT' | 'MULTIPART';
+  multipartUploadId?: string;
+  multipartPartSizeBytes?: number;
+  multipartTotalParts?: number;
+  objectVersionId?: string;
   processingLeaseUntilEpochSeconds?: number;
+  uploadReservationUntilEpochSeconds?: number;
   expiresAtEpochSeconds?: number;
 }
 
 export interface FileProcessingResult {
   fileType: 'CSV' | 'JSON' | 'JSONL' | 'TEXT';
-  metrics: Record<string, number | Record<string, number>>;
+  metrics: Record<string, number | string | Record<string, number>>;
 }

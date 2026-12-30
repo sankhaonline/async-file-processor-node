@@ -23,6 +23,7 @@ vi.mock('../jobs/dynamo-job.repository', () => ({
 
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { handler } from './processor';
+import { Readable } from 'node:stream';
 
 function eventFor(...keys: string[]) {
   return {
@@ -57,10 +58,99 @@ beforeEach(() => {
 });
 
 describe('S3 processor handler', () => {
+  it('streams CSV object data and records the result', async () => {
+    const content = 'amount\n1\n2\n';
+    state.repository.findById.mockResolvedValue({
+      jobId: 'job-1',
+      correlationId: 'corr-1',
+      fileSizeBytes: Buffer.byteLength(content),
+    });
+    state.s3Send
+      .mockResolvedValueOnce({ ContentLength: Buffer.byteLength(content) })
+      .mockResolvedValueOnce({ Body: Readable.from([Buffer.from(content)]) });
+
+    await expect(handler(eventFor('job-1/file.csv'))).resolves.toBeUndefined();
+    const result: unknown = state.repository.markDone.mock.calls[0]?.[1];
+    expect(result).toMatchObject({ fileType: 'CSV', metrics: { sum: '3' } });
+  });
+
+  it('streams JSON Lines object data and records the result', async () => {
+    const content = '{"id":1,"name":"A"}\ninvalid\n';
+    state.repository.findById.mockResolvedValue({
+      jobId: 'job-1',
+      correlationId: 'corr-1',
+      fileSizeBytes: Buffer.byteLength(content),
+    });
+    state.s3Send
+      .mockResolvedValueOnce({ ContentLength: Buffer.byteLength(content) })
+      .mockResolvedValueOnce({ Body: Readable.from([Buffer.from(content)]) });
+
+    await expect(
+      handler(eventFor('job-1/file.jsonl')),
+    ).resolves.toBeUndefined();
+    const result: unknown = state.repository.markDone.mock.calls[0]?.[1];
+    expect(result).toMatchObject({
+      fileType: 'JSONL',
+      metrics: { validRecords: 1, invalidRecords: 1 },
+    });
+  });
+
   it('ignores absent and empty event records', async () => {
     await expect(handler({})).resolves.toBeUndefined();
     await expect(handler({ records: [] })).resolves.toBeUndefined();
     expect(state.repository.findById).not.toHaveBeenCalled();
+  });
+
+  it('coordinates processing with the completed object version', async () => {
+    const content = 'sample';
+    state.repository.findById.mockResolvedValue({
+      jobId: 'job-1',
+      fileName: 'sample.txt',
+      correlationId: 'corr-1',
+      fileSizeBytes: Buffer.byteLength(content),
+      objectVersionId: 'version-2',
+    });
+    state.s3Send
+      .mockResolvedValueOnce({
+        ContentLength: Buffer.byteLength(content),
+        VersionId: 'version-2',
+      })
+      .mockResolvedValueOnce({
+        Body: {
+          transformToByteArray: () =>
+            Promise.resolve(Buffer.from(content, 'utf8')),
+        },
+      });
+
+    await handler({
+      Records: [
+        {
+          s3: {
+            bucket: { name: 'uploads' },
+            object: { key: 'job-1/sample.txt', versionId: 'version-2' },
+          },
+        },
+      ],
+    });
+    expect(
+      (state.s3Send.mock.calls[0]?.[0] as HeadObjectCommand).input.VersionId,
+    ).toBe('version-2');
+    expect(
+      (state.s3Send.mock.calls[1]?.[0] as GetObjectCommand).input.VersionId,
+    ).toBe('version-2');
+
+    state.s3Send.mockClear();
+    await handler({
+      Records: [
+        {
+          s3: {
+            bucket: { name: 'uploads' },
+            object: { key: 'job-1/sample.txt', versionId: 'stale' },
+          },
+        },
+      ],
+    });
+    expect(state.s3Send).not.toHaveBeenCalled();
   });
 
   it('loads, claims, reads, processes, and completes a job', async () => {
@@ -74,7 +164,8 @@ describe('S3 processor handler', () => {
     expect(state.repository.claimForProcessing).toHaveBeenCalledWith(
       'job-1',
       3,
-      70,
+      960,
+      expect.any(String),
     );
     expect(state.s3Send.mock.calls[0]?.[0]).toBeInstanceOf(HeadObjectCommand);
     expect(state.s3Send.mock.calls[1]?.[0]).toBeInstanceOf(GetObjectCommand);

@@ -14,6 +14,26 @@ import type { JobRecord } from './job.types';
 import { DynamoJobRepository } from './dynamo-job.repository';
 
 describe('DynamoJobRepository idempotency expiry', () => {
+  it('scopes idempotency mappings to the authenticated owner', async () => {
+    const send = vi.fn().mockResolvedValue({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+    await repository.saveWithIdempotency({
+      ...validJob(),
+      ownerId: 'owner-1',
+    });
+    await repository.saveWithIdempotency({
+      ...validJob(),
+      ownerId: 'owner-2',
+    });
+    const first = send.mock.calls[0]?.[0] as TransactWriteCommand;
+    const second = send.mock.calls[1]?.[0] as TransactWriteCommand;
+    expect(first.input.TransactItems?.[0]?.Put?.Item?.PK).not.toEqual(
+      second.input.TransactItems?.[0]?.Put?.Item?.PK,
+    );
+  });
+
   it('allows an expired mapping to be replaced in the reservation transaction', async () => {
     const send = vi.fn().mockResolvedValue({});
     const repository = new DynamoJobRepository({
@@ -69,6 +89,29 @@ describe('DynamoJobRepository idempotency expiry', () => {
 });
 
 describe('DynamoJobRepository job lifecycle', () => {
+  it('guards reservation reconciliation against concurrent processing attempts', async () => {
+    const send = vi.fn().mockResolvedValue({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await repository.resolveExpiredUpload('job-1', 123, true, 0);
+    await repository.resolveExpiredUpload('job-1', 123, false, 1);
+    for (const [command] of send.mock.calls as [UpdateCommand][]) {
+      expect(command.input.ConditionExpression).toBe(
+        '#status = :pending AND #reservation = :deadline AND #attempts = :attempts',
+      );
+    }
+    expect(
+      (send.mock.calls[0][0] as UpdateCommand).input
+        .ExpressionAttributeValues?.[':attempts'],
+    ).toBe(0);
+    expect(
+      (send.mock.calls[1][0] as UpdateCommand).input
+        .ExpressionAttributeValues?.[':attempts'],
+    ).toBe(1);
+  });
+
   it('saves jobs and validates normalized DynamoDB records', async () => {
     const send = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({
       Item: validJob(),
@@ -184,6 +227,9 @@ describe('DynamoJobRepository job lifecycle', () => {
       repository.failExpiredProcessing('job-1', 10, 3),
     ).rejects.toThrow('DynamoDB unavailable');
     expect(send.mock.calls[0]?.[0]).toBeInstanceOf(UpdateCommand);
+    expect(
+      (send.mock.calls[0]?.[0] as UpdateCommand).input.ConditionExpression,
+    ).toBe('#status = :pending AND #attempts = :zero');
   });
 
   it('claims a job and returns each conditional claim outcome', async () => {
@@ -203,21 +249,21 @@ describe('DynamoJobRepository job lifecycle', () => {
       send,
     } as unknown as DynamoDBDocumentClient);
 
-    await expect(repository.claimForProcessing('job-1', 3, 70)).resolves.toBe(
-      'CLAIMED',
-    );
-    await expect(repository.claimForProcessing('job-2', 3, 70)).resolves.toBe(
-      'TERMINAL',
-    );
-    await expect(repository.claimForProcessing('job-3', 3, 70)).resolves.toBe(
-      'IN_PROGRESS',
-    );
-    await expect(repository.claimForProcessing('job-4', 3, 70)).resolves.toBe(
-      'TERMINAL',
-    );
-    await expect(repository.claimForProcessing('job-5', 3, 70)).resolves.toBe(
-      'CLAIMED',
-    );
+    await expect(
+      repository.claimForProcessing('job-1', 3, 70, 'token'),
+    ).resolves.toBe('CLAIMED');
+    await expect(
+      repository.claimForProcessing('job-2', 3, 70, 'token'),
+    ).resolves.toBe('TERMINAL');
+    await expect(
+      repository.claimForProcessing('job-3', 3, 70, 'token'),
+    ).resolves.toBe('IN_PROGRESS');
+    await expect(
+      repository.claimForProcessing('job-4', 3, 70, 'token'),
+    ).resolves.toBe('TERMINAL');
+    await expect(
+      repository.claimForProcessing('job-5', 3, 70, 'token'),
+    ).resolves.toBe('CLAIMED');
   });
 
   it('returns in progress for a live lease and errors for missing jobs', async () => {
@@ -238,14 +284,14 @@ describe('DynamoJobRepository job lifecycle', () => {
       send,
     } as unknown as DynamoDBDocumentClient);
 
-    await expect(repository.claimForProcessing('live', 3, 70)).resolves.toBe(
-      'IN_PROGRESS',
-    );
-    await expect(repository.claimForProcessing('expired', 3, 70)).resolves.toBe(
-      'IN_PROGRESS',
-    );
     await expect(
-      repository.claimForProcessing('missing', 3, 70),
+      repository.claimForProcessing('live', 3, 70, 'token'),
+    ).resolves.toBe('IN_PROGRESS');
+    await expect(
+      repository.claimForProcessing('expired', 3, 70, 'token'),
+    ).resolves.toBe('IN_PROGRESS');
+    await expect(
+      repository.claimForProcessing('missing', 3, 70, 'token'),
     ).rejects.toThrow('Job not found: missing');
   });
 
@@ -263,12 +309,16 @@ describe('DynamoJobRepository job lifecycle', () => {
       send,
     } as unknown as DynamoDBDocumentClient);
 
-    await repository.markDone('job-1', {
-      fileType: 'TEXT',
-      metrics: { wordCount: 2 },
-    });
-    await repository.recordProcessingFailure('job-1', 'temporary', 3);
-    await repository.recordProcessingFailure('job-1', 'final', 3);
+    await repository.markDone(
+      'job-1',
+      {
+        fileType: 'TEXT',
+        metrics: { wordCount: 2 },
+      },
+      'token',
+    );
+    await repository.recordProcessingFailure('job-1', 'temporary', 3, 'token');
+    await repository.recordProcessingFailure('job-1', 'final', 3, 'token');
     await expect(
       repository.markFailedAfterRetries('job-1', 'retries exhausted', 10),
     ).resolves.toBe(true);
@@ -280,6 +330,12 @@ describe('DynamoJobRepository job lifecycle', () => {
       command instanceof UpdateCommand ? command.input : undefined,
     );
     expect(updateCalls[0]?.ExpressionAttributeValues?.[':done']).toBe('DONE');
+    expect(updateCalls[0]?.ConditionExpression).toBe(
+      '#status = :processing AND #claimToken = :claimToken',
+    );
+    expect(updateCalls[2]?.ConditionExpression).toBe(
+      '#status = :processing AND #claimToken = :claimToken',
+    );
     expect(updateCalls[2]?.ExpressionAttributeValues?.[':status']).toBe(
       'PENDING',
     );
@@ -295,9 +351,42 @@ describe('DynamoJobRepository job lifecycle', () => {
     } as unknown as DynamoDBDocumentClient);
 
     await expect(
-      repository.recordProcessingFailure('missing', 'failure', 3),
+      repository.recordProcessingFailure('missing', 'failure', 3, 'token'),
     ).rejects.toThrow('Job not found: missing');
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a stale worker when its claim no longer owns the job', async () => {
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({ Item: validJob({ status: 'PROCESSING' }) })
+      .mockRejectedValueOnce(conditionalFailure());
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(
+      repository.markDone(
+        'job-1',
+        {
+          fileType: 'TEXT',
+          metrics: { wordCount: 2 },
+        },
+        'stale-token',
+      ),
+    ).rejects.toBeInstanceOf(ConditionalCheckFailedException);
+    await expect(
+      repository.recordProcessingFailure('job-1', 'late', 3, 'stale-token'),
+    ).rejects.toBeInstanceOf(ConditionalCheckFailedException);
+    const completion = send.mock.calls[0]?.[0] as UpdateCommand;
+    const failure = send.mock.calls[2]?.[0] as UpdateCommand;
+    expect(completion.input.ExpressionAttributeValues?.[':claimToken']).toBe(
+      'stale-token',
+    );
+    expect(failure.input.ExpressionAttributeValues?.[':claimToken']).toBe(
+      'stale-token',
+    );
   });
 });
 

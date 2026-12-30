@@ -115,8 +115,8 @@ resource "aws_lambda_function" "processor" {
   filename                       = local.processor_artifact_path
   handler                        = "processor.handler"
   runtime                        = "nodejs24.x"
-  timeout                        = 60
-  memory_size                    = 1024
+  timeout                        = 900
+  memory_size                    = 2048
   reserved_concurrent_executions = var.processor_reserved_concurrency
   role                           = aws_iam_role.lambda_role.arn
 
@@ -124,9 +124,10 @@ resource "aws_lambda_function" "processor" {
 
   environment {
     variables = {
-      JOBS_TABLE_NAME     = data.terraform_remote_state.shared.outputs.jobs_table_name
-      MAX_FILE_SIZE_BYTES = "10485760"
-      MAXIMUM_RETRIES     = "2"
+      JOBS_TABLE_NAME          = data.terraform_remote_state.shared.outputs.jobs_table_name
+      MAX_FILE_SIZE_BYTES      = "1073741824"
+      PROCESSING_LEASE_SECONDS = "960"
+      MAXIMUM_RETRIES          = "2"
     }
   }
 

@@ -11,11 +11,13 @@ import { DynamoJobRepository } from '../jobs/dynamo-job.repository';
 import type { FileProcessingResult } from '../jobs/job.types';
 import { FileProcessorFactory } from '../processor/file-processor.factory';
 import { structuredLogger } from '../common/structured-logger';
+import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 
 interface S3EventRecord {
   s3?: {
     bucket?: { name?: string };
-    object?: { key?: string };
+    object?: { key?: string; versionId?: string };
   };
 }
 
@@ -28,8 +30,10 @@ const repository = new DynamoJobRepository(createDynamoDocumentClient());
 const s3: S3Client = createS3Client();
 const processorFactory = new FileProcessorFactory();
 const maximumAttempts = Number(process.env.MAXIMUM_RETRIES ?? 2) + 1;
-const processingLeaseSeconds = 70;
-const defaultMaxFileSizeBytes = 10_485_760;
+const processingLeaseSeconds = Number(
+  process.env.PROCESSING_LEASE_SECONDS ?? 960,
+);
+const defaultMaxFileSizeBytes = 1_073_741_824;
 
 export async function handler(event: S3Event): Promise<void> {
   const records = event?.Records ?? event?.records ?? [];
@@ -64,12 +68,33 @@ async function processRecord(record: S3EventRecord): Promise<void> {
   }
   const jobId = objectKey.slice(0, separator);
   let claimed = false;
+  const claimToken = randomUUID();
   let correlationId = '';
 
   try {
     const job = await repository.findById(jobId);
     if (!job) {
       throw new Error(`Job not found: ${jobId}`);
+    }
+    if (
+      typeof job.fileName === 'string' &&
+      objectKey !== `${jobId}/${job.fileName}`
+    ) {
+      throw new Error(`S3 event object key does not match job: ${jobId}`);
+    }
+    const eventVersionId = record.s3?.object?.versionId;
+    if (
+      eventVersionId &&
+      job.objectVersionId &&
+      eventVersionId !== job.objectVersionId
+    ) {
+      structuredLogger.log(
+        `Ignoring stale S3 object version: jobId=${jobId}; versionId=${eventVersionId}`,
+      );
+      return;
+    }
+    if (job.uploadReservationUntilEpochSeconds !== undefined) {
+      throw new Error(`Upload is not complete for job: ${jobId}`);
     }
     correlationId = job.correlationId;
     structuredLogger.log(
@@ -80,6 +105,7 @@ async function processRecord(record: S3EventRecord): Promise<void> {
       jobId,
       maximumAttempts,
       processingLeaseSeconds,
+      claimToken,
     );
     if (claim === 'TERMINAL') {
       structuredLogger.log(
@@ -92,8 +118,13 @@ async function processRecord(record: S3EventRecord): Promise<void> {
     }
     claimed = true;
 
+    const selectedVersionId = job.objectVersionId ?? eventVersionId;
     const head = await s3.send(
-      new HeadObjectCommand({ Bucket: bucketName, Key: objectKey }),
+      new HeadObjectCommand({
+        Bucket: bucketName,
+        Key: objectKey,
+        ...(selectedVersionId ? { VersionId: selectedVersionId } : {}),
+      }),
     );
     const actualSize = head.ContentLength ?? 0;
     const maximumSize = Number(
@@ -107,21 +138,37 @@ async function processRecord(record: S3EventRecord): Promise<void> {
       throw new Error('Uploaded object size is outside the allowed range');
     }
 
+    if (
+      job.objectVersionId &&
+      head.VersionId &&
+      head.VersionId !== job.objectVersionId
+    ) {
+      throw new Error('Uploaded object version does not match the job');
+    }
     const object = await s3.send(
-      new GetObjectCommand({ Bucket: bucketName, Key: objectKey }),
+      new GetObjectCommand({
+        Bucket: bucketName,
+        Key: objectKey,
+        ...(selectedVersionId ? { VersionId: selectedVersionId } : {}),
+      }),
     );
     if (!object.Body) {
       throw new Error('Uploaded object has no readable body');
     }
-    const bytes = await object.Body.transformToByteArray();
-    const content = new TextDecoder('utf-8', {
-      fatal: true,
-      ignoreBOM: true,
-    }).decode(bytes);
     const processor = processorFactory.getProcessor(objectKey);
-    const result: FileProcessingResult = processor.process(content);
+    let result: FileProcessingResult;
+    if (object.Body instanceof Readable && processor.processStream) {
+      result = await processor.processStream(object.Body);
+    } else {
+      const bytes = await object.Body.transformToByteArray();
+      const content = new TextDecoder('utf-8', {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(bytes);
+      result = processor.process(content);
+    }
 
-    await repository.markDone(jobId, result);
+    await repository.markDone(jobId, result, claimToken);
     structuredLogger.log(
       `Processing completed successfully: jobId=${jobId}; correlationId=${correlationId}`,
     );
@@ -132,6 +179,7 @@ async function processRecord(record: S3EventRecord): Promise<void> {
           jobId,
           error instanceof Error ? error.message : String(error),
           maximumAttempts,
+          claimToken,
         );
       } catch (statusError) {
         structuredLogger.error(

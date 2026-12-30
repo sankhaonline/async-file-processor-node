@@ -311,6 +311,19 @@ resource "aws_lb_listener_rule" "management_endpoints" {
 resource "aws_ecs_task_definition" "api" {
   count = var.api_service_enabled ? 1 : 0
 
+  lifecycle {
+    precondition {
+      condition     = can(regex("^https://[^/?#]+(/[^?#]*/?[^/?#])?$", var.auth_issuer))
+      error_message = "An HTTPS auth_issuer without a trailing slash, query, or fragment is required when the API service is enabled."
+    }
+    precondition {
+      condition = var.auth_provider == "cognito" ? (
+        trimspace(var.auth_client_id) != "" && trimspace(var.auth_required_scope) != ""
+      ) : trimspace(var.auth_audience) != ""
+      error_message = "Set auth_audience for OIDC, or auth_client_id and auth_required_scope for Cognito."
+    }
+  }
+
   family                   = "${var.project_name}-${var.environment}-api"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -360,8 +373,32 @@ resource "aws_ecs_task_definition" "api" {
           value = var.ui_origin
         },
         {
+          name  = "APP_AUTH_PROVIDER"
+          value = var.auth_provider
+        },
+        {
+          name  = "APP_AUTH_ISSUER"
+          value = var.auth_issuer
+        },
+        {
+          name  = "APP_AUTH_AUDIENCE"
+          value = var.auth_audience
+        },
+        {
+          name  = "APP_AUTH_CLIENT_ID"
+          value = var.auth_client_id
+        },
+        {
+          name  = "APP_AUTH_REQUIRED_SCOPE"
+          value = var.auth_required_scope
+        },
+        {
           name  = "APP_RETENTION_DAYS"
           value = tostring(data.terraform_remote_state.shared.outputs.retention_days)
+        },
+        {
+          name  = "APP_MULTIPART_SESSION_SECONDS"
+          value = tostring(var.multipart_upload_session_seconds)
         }
       ]
       logConfiguration = {

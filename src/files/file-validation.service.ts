@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import type { Express } from 'express';
 
-const MAX_FILE_SIZE_BYTES = 9 * 1024 * 1024;
+import { DIRECT_UPLOAD_MAX_FILE_SIZE_BYTES } from './upload-multipart';
+
 const ALLOWED_EXTENSIONS = ['.csv', '.json', '.jsonl', '.txt'];
 const ALLOWED_CONTENT_TYPES = new Set([
   'text/csv',
@@ -26,32 +27,12 @@ export class FileValidationService {
     if (file.size === 0) {
       throw new BadRequestException('File cannot be empty');
     }
-    if (file.size > MAX_FILE_SIZE_BYTES) {
+    if (file.size > DIRECT_UPLOAD_MAX_FILE_SIZE_BYTES) {
       throw new BadRequestException(
-        `File size exceeds maximum allowed size of ${MAX_FILE_SIZE_BYTES} bytes`,
+        `File size exceeds maximum allowed size of ${DIRECT_UPLOAD_MAX_FILE_SIZE_BYTES} bytes`,
       );
     }
-    if (!file.originalname.trim()) {
-      throw new BadRequestException('File name is missing');
-    }
-    if (file.originalname.includes('/') || file.originalname.includes('\\')) {
-      throw new BadRequestException(
-        'File name must not contain path separators',
-      );
-    }
-    const fileName = file.originalname.toLowerCase();
-    if (!ALLOWED_EXTENSIONS.some((extension) => fileName.endsWith(extension))) {
-      throw new BadRequestException(
-        'Unsupported file type. Allowed types: .csv, .json, .jsonl, .txt',
-      );
-    }
-    const mediaType =
-      file.mimetype.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-    if (mediaType && !ALLOWED_CONTENT_TYPES.has(mediaType)) {
-      throw new BadRequestException(
-        `Unsupported content type: ${file.mimetype}`,
-      );
-    }
+    this.validateNameAndType(file.originalname, file.mimetype);
     try {
       new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
         file.buffer,
@@ -60,6 +41,53 @@ export class FileValidationService {
       throw new BadRequestException('File content must be valid UTF-8', {
         cause: error,
       });
+    }
+  }
+
+  validateMetadata(
+    fileName: string,
+    fileSizeBytes: number,
+    contentType: string | undefined,
+    maximumFileSizeBytes: number,
+    minimumFileSizeBytes: number,
+  ): void {
+    if (
+      !Number.isSafeInteger(fileSizeBytes) ||
+      fileSizeBytes <= minimumFileSizeBytes ||
+      fileSizeBytes > maximumFileSizeBytes
+    ) {
+      throw new BadRequestException(
+        `Multipart file size must be greater than ${minimumFileSizeBytes} and no more than ${maximumFileSizeBytes} bytes`,
+      );
+    }
+    this.validateNameAndType(fileName, contentType);
+  }
+
+  private validateNameAndType(
+    fileName: string,
+    contentType: string | undefined,
+  ): void {
+    if (!fileName.trim()) {
+      throw new BadRequestException('File name is missing');
+    }
+    if (fileName.includes('/') || fileName.includes('\\')) {
+      throw new BadRequestException(
+        'File name must not contain path separators',
+      );
+    }
+    const normalizedName = fileName.toLowerCase();
+    if (
+      !ALLOWED_EXTENSIONS.some((extension) =>
+        normalizedName.endsWith(extension),
+      )
+    ) {
+      throw new BadRequestException(
+        'Unsupported file type. Allowed types: .csv, .json, .jsonl, .txt',
+      );
+    }
+    const mediaType = contentType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    if (mediaType && !ALLOWED_CONTENT_TYPES.has(mediaType)) {
+      throw new BadRequestException(`Unsupported content type: ${contentType}`);
     }
   }
 }

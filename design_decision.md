@@ -88,13 +88,13 @@ The NestJS API validates and writes each file to S3. The upload object is not st
 
 ### Alternatives considered
 
-- **Presigned direct browser upload:** would remove NestJS from the data path, but requires upload-session authorization and changes the server-side validation and job-creation sequence.
+- **Presigned direct browser upload:** retained for the large-file path. It removes NestJS from the payload data path while keeping upload-session authorization and job creation in the API.
 - **Store content in DynamoDB or a relational database:** rejected because it is a poor fit for binary/file payloads.
 - **Process during the request:** rejected because upload latency would include parsing and because processing reliability would depend on the web request/task.
 
 ### Trade-off
 
-The API buffers and validates the multipart upload, so its memory and bandwidth are on the request path. The current 9 MiB content limit is a deliberate constraint. Multer also limits each request to one file and one multipart part with no text fields, preventing extra fields from bypassing the file-size bound through unbounded in-memory form data. S3 expires current objects after the configured period (30 days by default), removes noncurrent versions seven days after they become noncurrent, cleans up expired delete markers, and aborts incomplete multipart uploads after seven days. A version that remains current until expiration can therefore persist for roughly 37 days, plus S3 lifecycle processing delay; DynamoDB's 30-day TTL is asynchronous and is not an exact match for physical S3 deletion. The uploads bucket also rejects non-TLS requests.
+The API buffers and validates direct uploads, so direct traffic is deliberately limited to 9 MiB. Multer limits each direct request to one file and one multipart part with no text fields. Larger files, through 1 GiB, use an authenticated presigned S3 multipart session: the API validates metadata and signs fixed-size parts, while browser-to-S3 traffic stays off the API. Completion uses the ordered ETags, owner checks, upload ID fencing, and the eventual S3 event. S3 expires current objects after the configured period (30 days by default), removes noncurrent versions seven days after they become noncurrent, cleans up expired delete markers, and aborts incomplete multipart uploads after seven days.
 
 ## 3. Use DynamoDB single-table job storage
 
@@ -341,7 +341,7 @@ The local transport is not an exact emulation of S3/Lambda delivery, asynchronou
 
 ### Known gaps
 
-There is no application authentication, authorization, WAF, rate limiting policy, autoscaling, or dashboard. CORS configuration is not an authentication mechanism. The application must not be treated as a hardened public upload service without these controls. ECS task security groups retain broad outbound access through the NAT gateway to keep the test topology simple; production egress restriction would require VPC endpoints or another controlled egress layer, with additional cost and configuration. GitHub Actions runs build/test, npm audit across production and development dependencies, Terraform formatting/validation, and Trivy scans of the API image. Fixable HIGH/CRITICAL API image findings fail CI; a second non-blocking scan logs all HIGH/CRITICAL findings, including unfixed ones, for review. Workflow actions and API Docker base images are pinned to immutable commit/image digests; Dependabot also tracks GitHub Actions. Terraform is not yet scanned with an IaC security policy tool; add one after establishing reviewed findings and exceptions for intentional public ingress/egress. Deployment promotion and rollback remain operator-run.
+The application now has OIDC authentication and owner authorization, but it still has no WAF, rate limiting policy, autoscaling, or dashboard. CORS configuration is not an authentication mechanism. Production still requires provisioned issuer/client values and abuse controls. ECS task security groups retain broad outbound access through the NAT gateway to keep the test topology simple; production egress restriction would require VPC endpoints or another controlled egress layer, with additional cost and configuration. GitHub Actions runs build/test, npm audit across production and development dependencies, Terraform formatting/validation, and Trivy scans of the API image. Fixable HIGH/CRITICAL API image findings fail CI; a second non-blocking scan logs all HIGH/CRITICAL findings, including unfixed ones, for review. Workflow actions and API Docker base images are pinned to immutable commit/image digests; Dependabot also tracks GitHub Actions. Terraform is not yet scanned with an IaC security policy tool; add one after establishing reviewed findings and exceptions for intentional public ingress/egress. Deployment promotion and rollback remain operator-run.
 
 Job-status responses return persisted exception messages as `errorMessage` values. This is useful for the reference UI, but may expose provider or implementation details; a public deployment should return client-safe error codes/messages and keep detailed causes in correlated server-side logs.
 
@@ -373,32 +373,30 @@ ECR repositories and the uploads bucket also require explicit destructive opt-in
 
 ### Authentication and authorization
 
-Authentication is intentionally not implemented in the current reference deployment. Upload and job-result routes are publicly reachable through the ALB, and job UUID secrecy is not authorization.
+The API now requires OIDC bearer tokens and derives a stable owner identifier from issuer plus `sub`. Upload initiation and job lookups are owner-scoped, including multipart part signing and completion. Cognito and Keycloak-compatible issuer settings are supported.
 
 Before public production use:
 
-1. authenticate users with Cognito, OIDC, or the organization's identity provider;
-2. record a user/tenant subject on each job;
-3. authorize each job lookup against that subject;
-4. add per-principal upload quotas, rate limiting, and WAF/bot controls;
-5. define privileged administrative access for DLQ investigation.
+1. provision the selected identity provider and browser client;
+2. add per-principal upload quotas, rate limiting, and WAF/bot controls;
+3. define privileged administrative access for DLQ investigation;
+4. benchmark and monitor the 1 GiB processing path against the deployed workload.
 
 ### Presigned S3 uploads for 300 MB to 1 GB
 
-The 9 MiB direct NestJS multipart path should not simply be increased to 300 MB or 1 GB. The API container, API Gateway, ALB, memory buffering, and Lambda parser would then become unsuitable bottlenecks.
+The 9 MiB direct path remains intentionally bounded. Files above it use presigned S3 multipart upload through 1 GiB, avoiding the API, ALB, and API Gateway payload path.
 
-A future large-file path should:
+The implemented large-file path:
 
 1. authenticate and authorize the caller;
 2. create a pending upload session/job;
-3. return a short-lived presigned S3 URL or multipart-upload part URLs with constrained key, content type, size, and checksum;
+3. returns short-lived presigned multipart part URLs for a reserved owner-scoped job;
 4. upload directly from the browser to S3;
 5. confirm multipart completion and treat the S3 event as the authoritative trigger;
-6. validate expected ownership, size, checksum, metadata, and MIME type before processing;
-7. stream or process chunks in ECS/Batch/Step Functions rather than loading the entire object into Lambda memory;
-8. define resumability, abandoned-upload cleanup, malware scanning, cancellation, deduplication, and retention.
+6. validates ownership, declared size, metadata, and MIME type;
+7. streams CSV, JSON, JSONL, and text processing from S3 without loading the entire object.
 
-This removes the NestJS/Fargate upload bottleneck but adds upload-session state and stronger completion/object validation.
+Checksums, malware scanning, and resumable client-side state remain deployment policy choices.
 
 ## Frequently asked questions
 
@@ -484,9 +482,9 @@ That is the intended asynchronous contract. The API returns a `PENDING` job ID a
 
 The current status is small and updates infrequently. Three-second polling is easy to implement, stateless, proxy-friendly, and sufficient for the small-file reference workload. WebSockets or SSE would add connection state and an event-delivery service without reducing meaningful work at the current scale.
 
-### Why are processing records in memory rather than streamed?
+### Why is direct upload validation in memory while large-file processing is streamed?
 
-The supported maximum is intentionally 9 MiB and the formats require simple summaries. In-memory parsing keeps the processor understandable. Large files should switch to streaming/chunking, object-range reads, Step Functions, Batch, or another durable workflow before the limits are raised.
+The direct API path buffers at most 9 MiB for upload validation. The processor streams CSV, JSON, JSONL, and text data from S3 for both direct and multipart objects, including 1 GiB jobs. This preserves the simple common path without putting large payloads through API memory.
 
 ### Why use Fargate for the NestJS API instead of Lambda?
 

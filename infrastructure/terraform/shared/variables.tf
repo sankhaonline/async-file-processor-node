@@ -35,3 +35,17 @@ variable "uploads_force_destroy" {
   description = "Allow Terraform to permanently delete all current and noncurrent upload object versions."
   default     = false
 }
+
+variable "uploads_cors_allowed_origins" {
+  type        = list(string)
+  description = "Browser origins allowed to PUT directly to presigned upload URLs."
+  default     = ["http://localhost:4200"]
+
+  validation {
+    condition = alltrue([
+      for origin in var.uploads_cors_allowed_origins :
+      can(regex("^https?://[^/]+$", origin))
+    ])
+    error_message = "Each uploads_cors_allowed_origins value must be an HTTP(S) origin without a path or trailing slash."
+  }
+}
