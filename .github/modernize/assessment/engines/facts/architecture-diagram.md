@@ -1,6 +1,6 @@
 # Architecture Diagram
 
-This document describes the Node.js and NestJS backend variant, with the Angular SSR UI and AWS deployment. It is separate from the Java reference architecture. The diagrams group the user-facing request path, asynchronous processing, data stores, and cross-cutting concerns to keep the interaction map readable.
+This document describes the Node.js and NestJS backend variant, with the prerendered static Angular UI and AWS deployment. It is separate from the Java reference architecture. The diagrams group the user-facing request path, asynchronous processing, data stores, and cross-cutting concerns to keep the interaction map readable.
 
 ## Application Architecture
 
@@ -10,8 +10,9 @@ flowchart TD
     subgraph WebEntry["Browser and web entry"]
         direction LR
         Browser["Browser client"]
-        ALB["Shared application load balancer"]
-        UI["Angular SSR UI on ECS"]
+        CloudFront["CloudFront distribution"]
+        UI["Private S3 bucket with static Angular UI"]
+        ALB["API application load balancer"]
         API["NestJS API on ECS"]
     end
 
@@ -37,9 +38,10 @@ flowchart TD
         CloudWatch["CloudWatch logs and alarms"]
     end
 
-    Browser -->|"page and API requests"| ALB
-    ALB -->|"default route"| UI
-    ALB -->|"files and jobs routes"| API
+    Browser -->|"same-origin HTTPS requests"| CloudFront
+    CloudFront -->|"static UI assets"| UI
+    CloudFront -->|"HTTPS /files and /jobs"| ALB
+    ALB -->|"API requests"| API
     API -->|"job and idempotency state"| Jobs
     API -->|"uploaded file"| S3
     S3 -->|"object created event"| Processor
@@ -64,8 +66,9 @@ flowchart TD
 
 | Layer | Technology | Version | Purpose |
 |---|---|---|---|
-| Client | Browser and Angular SSR UI | Angular version is maintained in the UI project | Renders the upload and job-status experience |
-| Web entry | Application Load Balancer | AWS managed | Serves the UI by default and routes `/files` and `/jobs` to the API |
+| Client | Browser and static Angular UI | Angular version is maintained in the UI project | Renders the upload and job-status experience |
+| Edge delivery | Amazon CloudFront | AWS managed | Serves private S3 UI assets and proxies same-origin API paths over HTTPS |
+| Web entry | Application Load Balancer | AWS managed | Routes API-origin requests to the NestJS service |
 | API | Node.js, NestJS, TypeScript | Node.js 24.x, NestJS 12, TypeScript 6 | Accepts uploads, validates requests, and returns job status |
 | File storage | Amazon S3 | AWS managed | Stores uploaded files and emits object-created events |
 | Job storage | Amazon DynamoDB | AWS managed | Stores job records and idempotency mappings in one table |
@@ -75,17 +78,17 @@ flowchart TD
 
 ### Data Storage & External Services
 
-The NestJS API stores uploaded files in S3 and job state in DynamoDB. An S3 object-created event starts the processor Lambda, which reads the file, applies the format-specific processor, and updates the job record. Failed Lambda invocations go to an SQS failure queue; a second Lambda marks eligible jobs as failed, and repeated handler failures move to its dead-letter queue. The DynamoDB table also stores hashed idempotency-key mappings. An HTTP API Gateway can optionally proxy to the ALB and is omitted from the diagrams to keep the primary request path clear.
+CloudFront serves the prerendered UI from a private S3 bucket and forwards `/files` and `/jobs` to the API ALB over HTTPS. This keeps browser requests same-origin without a deployed UI server. The NestJS API stores uploads in the separate private data bucket and job state in DynamoDB. An S3 object-created event starts the processor Lambda, which reads the file, applies the format-specific processor, and updates the job record. Failed Lambda invocations go to an SQS failure queue; a second Lambda marks eligible jobs as failed, and repeated handler failures move to its dead-letter queue. The DynamoDB table also stores hashed idempotency-key mappings. An HTTP API Gateway can optionally proxy to the API ALB and is omitted from the diagrams to keep the primary request path clear.
 
 ### Key Architectural Decisions
 
-- The Angular SSR UI and NestJS API run as separate ECS Fargate services behind one ALB. The browser sends API requests through the ALB; the SSR service does not proxy API calls.
+- The prerendered Angular UI is served from private S3 through CloudFront; the NestJS API runs on ECS Fargate behind an HTTPS ALB origin.
 - File processing is asynchronous: S3 events trigger Lambda, while DynamoDB conditional updates and processing leases protect job state from duplicate events.
 - This is the Node.js and NestJS implementation. The Java backend remains a separate behavior reference and is not part of this deployment path.
 
 ## Component Relationships
 
-The component view follows the actual routing: the browser reaches both the SSR UI and the API through the shared ALB. Cross-cutting components are grouped beneath the main flow to reduce visual clutter.
+The component view follows the actual routing: the browser reaches CloudFront, which serves the static UI and routes API paths to the ALB and NestJS. Cross-cutting components are grouped beneath the main flow to reduce visual clutter.
 
 <!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
 ```mermaid
@@ -101,8 +104,9 @@ flowchart LR
             end
 
             subgraph cIngress["Web entry"]
-                cALB["Shared application load balancer"]
-                cUI["Angular SSR UI on ECS"]
+                cCloudFront["CloudFront distribution"]
+                cUI["Private S3 static UI bucket"]
+                cALB["API application load balancer"]
             end
 
             subgraph cNestAPI["NestJS API"]
@@ -136,8 +140,9 @@ flowchart LR
         end
     end
 
-    cBrowser -->|"page and API requests"| cALB
-    cALB -->|"default route"| cUI
+    cBrowser -->|"same-origin HTTPS requests"| cCloudFront
+    cCloudFront -->|"static UI assets"| cUI
+    cCloudFront -->|"HTTPS API paths"| cALB
     cALB -->|"POST files"| cFilesController
     cALB -->|"GET jobs"| cJobsController
     cFilesController -->|"delegates upload"| cUploadService
@@ -168,8 +173,9 @@ flowchart LR
 | Component | Layer | Type | Responsibility |
 |---|---|---|---|
 | Browser client | Client | Browser application | Loads the UI and initiates upload and job-status requests |
-| Angular SSR UI | Presentation | SSR service on ECS Fargate | Serves the browser application |
-| Shared application load balancer | Web entry | AWS ALB | Routes default paths to the UI and `/files` and `/jobs` paths to the API |
+| Static Angular UI | Presentation | Private S3 origin behind CloudFront | Serves prerendered browser assets |
+| CloudFront distribution | Edge delivery | AWS CloudFront | Serves UI files and routes `/files` and `/jobs` over HTTPS to the API origin |
+| API application load balancer | Web entry | AWS ALB | Forwards API-origin requests to the NestJS service |
 | FilesController | API | NestJS controller | Accepts multipart file uploads |
 | UploadService | API | NestJS service | Coordinates validation, idempotency, job creation, S3 upload, and response |
 | FileValidationService | API | NestJS service | Checks upload presence, size, extension, MIME type, and UTF-8 content |

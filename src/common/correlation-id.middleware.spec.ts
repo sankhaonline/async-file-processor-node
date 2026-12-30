@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { resolveCorrelationId } from './correlation-id.middleware';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CorrelationIdMiddleware,
+  resolveCorrelationId,
+} from './correlation-id.middleware';
 
 describe('resolveCorrelationId', () => {
   it('preserves a trimmed safe correlation ID', () => {
@@ -16,4 +19,26 @@ describe('resolveCorrelationId', () => {
       );
     },
   );
+
+  it('sets the response and local correlation id before continuing', () => {
+    const request = { header: vi.fn().mockReturnValue('request-17') };
+    const response = {
+      setHeader: vi.fn(),
+      locals: {},
+    };
+    const next = vi.fn();
+
+    new CorrelationIdMiddleware().use(
+      request as never,
+      response as never,
+      next,
+    );
+
+    expect(response.setHeader).toHaveBeenCalledWith(
+      'X-Correlation-Id',
+      'request-17',
+    );
+    expect(response.locals).toEqual({ correlationId: 'request-17' });
+    expect(next).toHaveBeenCalledOnce();
+  });
 });

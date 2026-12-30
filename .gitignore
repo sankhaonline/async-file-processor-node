@@ -1,6 +1,10 @@
 node_modules/
 dist/
 coverage/
+.vitest/
+vitest.config.d.mts
+vitest.config.mjs
+vitest.config.mjs.map
 .npm-cache/
 .npm-temp/
 .env

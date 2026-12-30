@@ -6,7 +6,7 @@ TypeScript/NestJS rewrite of the Java backend. The existing Java implementation 
 
 ![Node.js architecture diagram](docs/node-architecture.drawio.png)
 
-The [draw.io diagram](docs/architecture.drawio) is the editable source of truth.
+The [draw.io diagram](docs/node-architecture.drawio) is the editable source of truth.
 The old [Graphviz file](docs/architecture.dot) is a historical snapshot and is
 not kept in sync. The [detailed architecture notes](.github/modernize/assessment/engines/facts/architecture-diagram.md) include the component inventory and technology summary.
 See [design_decision.md](design_decision.md) for the rationale, alternatives,
@@ -16,10 +16,10 @@ After editing the diagram, export the PNG in draw.io with **File > Export as >
 PNG**, or use the draw.io desktop CLI from the project root:
 
 ```powershell
-& 'C:\path\to\draw.io.exe' --export --format png --border 15 --scale 1.25 --output docs\architecture.png docs\architecture.drawio
+& 'C:\path\to\draw.io.exe' --export --format png --border 15 --scale 1.25 --output docs\node-architecture.drawio.png docs\node-architecture.drawio
 ```
 
-The browser routes API requests through the ALB, not through the SSR service.
+CloudFront serves the prerendered UI from a private S3 bucket and routes `/files` and `/jobs` requests to the API ALB. No UI server is deployed.
 S3 event delivery can begin before the upload response; the browser polls every
 three seconds until completion, failure, or a request error. Polling may overlap
 processing. An idempotent duplicate returns the existing job without an S3
@@ -171,6 +171,7 @@ The API and worker use the default AWS credential provider chain in deployed env
 
 ```powershell
 npm test
+npm run test:coverage
 npm run lint
 npm run build
 npm run build:lambdas
@@ -181,7 +182,7 @@ npm run build:release
 
 ## AWS deployment
 
-The copied Terraform configuration is under `infrastructure/terraform`. It keeps the existing shared S3/DynamoDB resources and ECS API/Angular routing; only the Lambda artifact/runtime changes for Node.js:
+The Terraform configuration is under `infrastructure/terraform`. It keeps the existing shared S3/DynamoDB resources and ECS API while the prerendered UI is served through S3/CloudFront; the Node.js backend replaces the Java Lambda artifacts/runtime:
 
 1. Build the API container from this project root and publish it to the API ECR repository.
 2. Build the processor bundles:
@@ -195,4 +196,4 @@ The copied Terraform configuration is under `infrastructure/terraform`. It keeps
 
 3. Configure the Terraform backend and shared-state values as described in `infrastructure/terraform/README.md`, then plan/apply the `processor` and `api` roots.
 
-The processor uses the original S3 event, DynamoDB job schema, 70-second lease, three total attempts, and SQS failure destination. The Angular UI and Java source are not modified by this rewrite.
+The processor uses the original S3 event, DynamoDB job schema, 70-second lease, three total attempts, and SQS failure destination. This repository changes the backend runtime; the shared Angular client is statically hosted from S3 through CloudFront.

@@ -15,23 +15,12 @@ variable "environment" {
 
 variable "ui_origin" {
   type        = string
-  description = "Browser origin allowed by the API and optional API Gateway."
+  description = "HTTPS browser origin served by CloudFront and allowed by the API."
   default     = "http://localhost:4200"
 
   validation {
     condition     = can(regex("^https?://[^/]+$", var.ui_origin))
     error_message = "ui_origin must be an HTTP(S) origin without a path or trailing slash."
-  }
-}
-
-variable "ui_allowed_hosts" {
-  type        = string
-  description = "Comma-separated hostnames accepted by the Angular server, without schemes or paths."
-  default     = "localhost,127.0.0.1"
-
-  validation {
-    condition     = alltrue([for host in split(",", var.ui_allowed_hosts) : can(regex("^[A-Za-z0-9.-]+$", trimspace(host)))])
-    error_message = "ui_allowed_hosts must contain hostnames separated by commas, without schemes, paths, or ports."
   }
 }
 
@@ -54,7 +43,7 @@ variable "alb_logs_force_destroy" {
 
 variable "ecr_force_delete" {
   type        = bool
-  description = "Allow API stack destruction to permanently delete all ECR images."
+  description = "Allow API stack destruction to permanently delete the API ECR repository and its images."
   default     = false
 }
 
@@ -64,14 +53,14 @@ variable "api_service_enabled" {
   default     = false
 }
 
-variable "ui_service_enabled" {
+variable "ui_cdn_enabled" {
   type        = bool
-  description = "Whether to deploy the Angular SSR UI on ECS Fargate using the API ALB."
+  description = "Whether to host the prerendered Angular UI in private S3 behind CloudFront."
   default     = false
 
   validation {
-    condition     = !var.ui_service_enabled || var.api_service_enabled
-    error_message = "ui_service_enabled requires api_service_enabled because the UI shares the API VPC and ALB."
+    condition     = !var.ui_cdn_enabled || var.api_service_enabled
+    error_message = "ui_cdn_enabled requires api_service_enabled for same-origin API routing."
   }
 }
 
@@ -81,16 +70,28 @@ variable "api_image_tag" {
   default     = "dev-1"
 }
 
-variable "ui_image_tag" {
-  type        = string
-  description = "Immutable container image tag to deploy from the Angular UI ECR repository."
-  default     = "dev-1"
-}
-
 variable "api_certificate_arn" {
   type        = string
-  description = "ACM certificate ARN for the shared web ALB HTTPS listener."
+  description = "Regional ACM certificate for the HTTPS API ALB origin hostname."
   default     = ""
+}
+
+variable "api_origin_hostname" {
+  type        = string
+  description = "DNS hostname pointing to the API ALB and covered by api_certificate_arn; required for the UI CDN."
+  default     = ""
+}
+
+variable "cloudfront_certificate_arn" {
+  type        = string
+  description = "ACM certificate ARN in us-east-1 for the CloudFront UI hostname."
+  default     = ""
+}
+
+variable "ui_bucket_force_destroy" {
+  type        = bool
+  description = "Allow API stack destruction to permanently delete static UI assets from S3."
+  default     = false
 }
 
 variable "api_vpc_cidr" {
@@ -114,24 +115,6 @@ variable "api_task_memory" {
 variable "api_desired_count" {
   type        = number
   description = "Desired number of api-service Fargate tasks."
-  default     = 1
-}
-
-variable "ui_task_cpu" {
-  type        = number
-  description = "Fargate task CPU units for the Angular UI."
-  default     = 256
-}
-
-variable "ui_task_memory" {
-  type        = number
-  description = "Fargate task memory in MiB for the Angular UI."
-  default     = 512
-}
-
-variable "ui_desired_count" {
-  type        = number
-  description = "Desired number of Angular UI Fargate tasks."
   default     = 1
 }
 

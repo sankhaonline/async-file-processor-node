@@ -1,4 +1,13 @@
-import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from '@aws-sdk/client-dynamodb';
+import {
+  GetCommand,
+  PutCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobRecord } from './job.types';
@@ -58,3 +67,266 @@ describe('DynamoJobRepository idempotency expiry', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('DynamoJobRepository job lifecycle', () => {
+  it('saves jobs and validates normalized DynamoDB records', async () => {
+    const send = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({
+      Item: validJob(),
+    });
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await repository.save(validJob());
+    await expect(repository.findById('job-1')).resolves.toMatchObject({
+      jobId: 'job-1',
+      status: 'PENDING',
+    });
+
+    expect(send.mock.calls[0]?.[0]).toBeInstanceOf(PutCommand);
+    expect((send.mock.calls[1]?.[0] as GetCommand).input).toMatchObject({
+      Key: { PK: 'JOB#job-1', SK: 'METADATA' },
+      ConsistentRead: true,
+    });
+  });
+
+  it('rejects malformed job records and returns empty for missing records', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({ Item: { PK: 'JOB#job-1' } })
+      .mockResolvedValueOnce({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(repository.findById('job-1')).rejects.toThrow(
+      'DynamoDB job item does not match the job schema',
+    );
+    await expect(repository.findById('missing')).resolves.toBeUndefined();
+  });
+
+  it('returns an existing job after a cancelled idempotency transaction', async () => {
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(transactionFailure())
+      .mockResolvedValueOnce({
+        Item: {
+          jobId: 'job-1',
+          expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600,
+        },
+      })
+      .mockResolvedValueOnce({ Item: validJob() });
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(
+      repository.saveWithIdempotency(validJob()),
+    ).resolves.toMatchObject({
+      jobId: 'job-1',
+    });
+    expect(send.mock.calls[0]?.[0]).toBeInstanceOf(TransactWriteCommand);
+    expect(send.mock.calls[1]?.[0]).toBeInstanceOf(GetCommand);
+    expect(send.mock.calls[2]?.[0]).toBeInstanceOf(GetCommand);
+  });
+
+  it('rethrows cancelled idempotency transactions without a mapping', async () => {
+    const error = transactionFailure();
+    const send = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(repository.saveWithIdempotency(validJob())).rejects.toBe(
+      error,
+    );
+  });
+
+  it('returns no job for expired or malformed idempotency mappings', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Item: { expiresAtEpochSeconds: Math.floor(Date.now() / 1000) - 1 },
+      })
+      .mockResolvedValueOnce({ Item: { jobId: 7 } });
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(
+      repository.findByIdempotencyKey('expired'),
+    ).resolves.toBeUndefined();
+    await expect(
+      repository.findByIdempotencyKey('malformed'),
+    ).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks jobs failed and honors conditional-check outcomes', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockRejectedValueOnce(new Error('DynamoDB unavailable'));
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await repository.markFailedAfterUploadError('job-1', 'upload failed');
+    await expect(
+      repository.failExpiredProcessing('job-1', 10, 3),
+    ).resolves.toBe(true);
+    await expect(
+      repository.failExpiredProcessing('job-1', 10, 3),
+    ).resolves.toBe(false);
+    await expect(
+      repository.failExpiredProcessing('job-1', 10, 3),
+    ).rejects.toThrow('DynamoDB unavailable');
+    expect(send.mock.calls[0]?.[0]).toBeInstanceOf(UpdateCommand);
+  });
+
+  it('claims a job and returns each conditional claim outcome', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({ Item: validJob({ status: 'DONE' }) })
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({ Item: validJob({ status: 'PROCESSING' }) })
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({ Item: validJob({ status: 'PENDING' }) })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(repository.claimForProcessing('job-1', 3, 70)).resolves.toBe(
+      'CLAIMED',
+    );
+    await expect(repository.claimForProcessing('job-2', 3, 70)).resolves.toBe(
+      'TERMINAL',
+    );
+    await expect(repository.claimForProcessing('job-3', 3, 70)).resolves.toBe(
+      'IN_PROGRESS',
+    );
+    await expect(repository.claimForProcessing('job-4', 3, 70)).resolves.toBe(
+      'TERMINAL',
+    );
+    await expect(repository.claimForProcessing('job-5', 3, 70)).resolves.toBe(
+      'CLAIMED',
+    );
+  });
+
+  it('returns in progress for a live lease and errors for missing jobs', async () => {
+    const liveJob = validJob({
+      status: 'PROCESSING',
+      processingLeaseUntilEpochSeconds: Math.floor(Date.now() / 1000) + 60,
+    });
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({ Item: liveJob })
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({ Item: validJob({ status: 'PENDING' }) })
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockRejectedValueOnce(conditionalFailure())
+      .mockResolvedValueOnce({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(repository.claimForProcessing('live', 3, 70)).resolves.toBe(
+      'IN_PROGRESS',
+    );
+    await expect(repository.claimForProcessing('expired', 3, 70)).resolves.toBe(
+      'IN_PROGRESS',
+    );
+    await expect(
+      repository.claimForProcessing('missing', 3, 70),
+    ).rejects.toThrow('Job not found: missing');
+  });
+
+  it('marks completed and failed processing jobs with the right retry status', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Item: validJob({ retryCount: 1 }) })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Item: validJob({ retryCount: 3 }) })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(conditionalFailure());
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await repository.markDone('job-1', {
+      fileType: 'TEXT',
+      metrics: { wordCount: 2 },
+    });
+    await repository.recordProcessingFailure('job-1', 'temporary', 3);
+    await repository.recordProcessingFailure('job-1', 'final', 3);
+    await expect(
+      repository.markFailedAfterRetries('job-1', 'retries exhausted', 10),
+    ).resolves.toBe(true);
+    await expect(
+      repository.markFailedAfterRetries('job-1', 'stale state', 10),
+    ).resolves.toBe(false);
+
+    const updateCalls = send.mock.calls.map(([command]) =>
+      command instanceof UpdateCommand ? command.input : undefined,
+    );
+    expect(updateCalls[0]?.ExpressionAttributeValues?.[':done']).toBe('DONE');
+    expect(updateCalls[2]?.ExpressionAttributeValues?.[':status']).toBe(
+      'PENDING',
+    );
+    expect(updateCalls[4]?.ExpressionAttributeValues?.[':status']).toBe(
+      'FAILED',
+    );
+  });
+
+  it('does not record a processing failure when its job is missing', async () => {
+    const send = vi.fn().mockResolvedValue({});
+    const repository = new DynamoJobRepository({
+      send,
+    } as unknown as DynamoDBDocumentClient);
+
+    await expect(
+      repository.recordProcessingFailure('missing', 'failure', 3),
+    ).rejects.toThrow('Job not found: missing');
+    expect(send).toHaveBeenCalledOnce();
+  });
+});
+
+function validJob(overrides: Partial<JobRecord> = {}): JobRecord {
+  return {
+    PK: 'JOB#job-1',
+    SK: 'METADATA',
+    jobId: 'job-1',
+    fileName: 'sample.txt',
+    correlationId: 'correlation',
+    status: 'PENDING',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    retryCount: 0,
+    fileSizeBytes: 6,
+    ...overrides,
+  };
+}
+
+function conditionalFailure(): ConditionalCheckFailedException {
+  return Object.setPrototypeOf(
+    new Error('conditional check failed'),
+    ConditionalCheckFailedException.prototype,
+  ) as ConditionalCheckFailedException;
+}
+
+function transactionFailure(): TransactionCanceledException {
+  return Object.setPrototypeOf(
+    new Error('transaction cancelled'),
+    TransactionCanceledException.prototype,
+  ) as TransactionCanceledException;
+}

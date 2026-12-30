@@ -7,9 +7,9 @@ The Terraform configuration is split into independent roots. All roots use the s
 | `bootstrap` | Encrypted, versioned S3 bucket for Terraform state | None; its one-time state remains local |
 | `shared` | Environment-specific uploads bucket and jobs table | Bootstrap state bucket |
 | `processor` | Node.js 24 processor Lambda, failure handler, SQS queues, IAM, notifications, alarms | Shared stack |
-| `api` | API and Angular UI ECR repositories, optional ECS Fargate services, shared ALB/VPC, and API Gateway | Shared stack |
+| `api` | API ECR repository, optional API ECS service and ALB/VPC, optional static UI S3/CloudFront distribution, and API Gateway | Shared stack |
 
-The processor is deployed as Node.js 24 Lambda functions. The API container and Angular SSR UI run as separate ECS Fargate services; the UI is not hosted from S3 or CloudFront.
+The processor is deployed as Node.js 24 Lambda functions. The NestJS API runs on ECS Fargate; the prerendered Angular UI is served from a private S3 bucket through CloudFront.
 
 The Java and Node repositories are alternative backends and use the same default `project_name`, environment names, resource names, bootstrap bucket name, and Terraform state keys. Do not initialize/apply both repositories with the defaults in the same AWS account and environment: they would manage the same remote state and resources. To deploy both side by side, set a distinct `project_name` consistently across every root in each repository so that state buckets, state keys, and resource names are isolated. Enable the account-wide budget in only one bootstrap root.
 
@@ -17,7 +17,7 @@ The Java and Node repositories are alternative backends and use the same default
 
 Use Terraform 1.10 or later. The S3 backend uses native lock files (`use_lockfile = true`). Terraform state contains infrastructure metadata and must not be committed or shared as a local file.
 
-For deployment, install Node.js 24 and npm, Terraform 1.10 or later, Docker, and the AWS CLI. Configure AWS credentials for the target account. The deploying identity needs permission to create the selected resources and access the state bucket. Enabling either ECS service requires an ACM certificate in the deployment region; configure DNS to the ALB before exposing the application.
+For deployment, install Node.js 24 and npm, Terraform 1.10 or later, Docker, and the AWS CLI. Configure AWS credentials for the target account. The deploying identity needs permission to create the selected resources and access the state bucket. The API ALB requires a regional ACM certificate for its API-origin hostname. CloudFront requires a separate ACM certificate for the UI hostname in `us-east-1`.
 
 The bootstrap root creates a bucket named `async-file-processor-<AWS account ID>-<region>-tfstate`, with versioning, AES-256 encryption, public access blocked, TLS-only access, and deletion protection. The bucket name is derived from the caller account and region to avoid a fixed globally shared name.
 
@@ -112,9 +112,9 @@ terraform -chdir=infrastructure\terraform\processor plan @alarmOptions
 terraform -chdir=infrastructure\terraform\processor apply @alarmOptions
 ```
 
-## Deploy the API and Angular UI
+## Deploy the API and static Angular UI
 
-Initialize the API root. It creates environment-specific ECR repositories for both web applications; the ECS services, VPC, and ALB remain disabled until explicitly enabled:
+Initialize the API root. It creates the API ECR repository; the ECS service, VPC, ALB, S3 UI bucket, and CloudFront distribution remain disabled until explicitly enabled:
 
 ```powershell
 terraform -chdir=infrastructure\terraform\api init `
@@ -126,58 +126,85 @@ terraform -chdir=infrastructure\terraform\api plan -var-file=dev.tfvars
 terraform -chdir=infrastructure\terraform\api apply -var-file=dev.tfvars
 ```
 
-Build and push both images using the repository URLs from the API root. Build the API image from the Node backend project root and the UI image from the Angular repository root:
+Build and push only the API image:
 
 ```powershell
 $apiRepository = terraform -chdir=infrastructure\terraform\api output -raw api_ecr_repository_url
-$uiRepository = terraform -chdir=infrastructure\terraform\api output -raw ui_ecr_repository_url
 $accountId = aws sts get-caller-identity --query Account --output text
 $apiImageTag = "dev-1"
-$uiImageTag = "dev-1"
 $apiSource = "D:\IdeaProjects\async-file-processor-node"
-$uiSource = "D:\path\to\fileprocessor-ui"
 aws ecr get-login-password --region $region | docker login --username AWS --password-stdin "$accountId.dkr.ecr.$region.amazonaws.com"
 docker build -t "${apiRepository}:$apiImageTag" $apiSource
 docker push "${apiRepository}:$apiImageTag"
-docker build -t "${uiRepository}:$uiImageTag" $uiSource
-docker push "${uiRepository}:$uiImageTag"
 ```
 
-Then enable both ECS services and provide an ACM certificate ARN from the same region and the public UI origin. The UI service uses `API_URL=/`, so browser API calls remain on the same origin. The ALB sends `/files` and `/jobs` paths to the Node.js API; other paths go to the Angular SSR UI. ALB health checks reach the API target directly, while ALB rules return 404 for public `/actuator` paths in both API-only and API/UI modes. Swagger is disabled by the production container's `NODE_ENV=production` setting.
+Enable the API service first with a regional ACM certificate covering `api-origin.example.com`. After apply, create a DNS alias/CNAME from that hostname to the ALB output and wait for it to resolve before enabling CloudFront:
 
 ```powershell
 terraform -chdir=infrastructure\terraform\api plan -var-file=dev.tfvars `
   -var="api_service_enabled=true" `
-  -var="ui_service_enabled=true" `
   -var="api_image_tag=$apiImageTag" `
-  -var="ui_image_tag=$uiImageTag" `
   -var="api_certificate_arn=arn:aws:acm:eu-central-1:123456789012:certificate/replace-me" `
-  -var="ui_origin=https://ui.example.com" `
-  -var="ui_allowed_hosts=ui.example.com"
+  -var="api_origin_hostname=api-origin.example.com"
 terraform -chdir=infrastructure\terraform\api apply -var-file=dev.tfvars `
   -var="api_service_enabled=true" `
-  -var="ui_service_enabled=true" `
   -var="api_image_tag=$apiImageTag" `
-  -var="ui_image_tag=$uiImageTag" `
   -var="api_certificate_arn=arn:aws:acm:eu-central-1:123456789012:certificate/replace-me" `
-  -var="ui_origin=https://ui.example.com" `
-  -var="ui_allowed_hosts=ui.example.com"
+  -var="api_origin_hostname=api-origin.example.com"
 ```
 
-Configure `ui.example.com` to resolve to the `api_alb_dns_name` output. This single ALB serves both services; the `ui_ecs_service_name` output identifies the UI service. The optional API Gateway can proxy to the same ALB origin and writes structured access logs to a 14-day CloudWatch log group; CloudWatch ingestion and storage charges apply when enabled. API Gateway throttling is not configured; set an appropriate rate and burst limit before enabling it for untrusted traffic. The ALB and NAT gateway incur ongoing charges.
+After the API ALB is reachable through `api-origin.example.com`, enable the CDN with the CloudFront certificate in `us-east-1` covering `ui.example.com`. The regional ACM certificate attached to the ALB must cover `api_origin_hostname`.
 
-The API root also creates five alarms when only the API is enabled, and four additional UI alarms when the UI is enabled: ALB/API/UI 5xx, target health, and ECS API/UI CPU and memory. Standard CloudWatch alarm charges may apply beyond the account's free allowance. To notify an existing same-region SNS topic, pass `-var=alarm_sns_topic_arn=<topic-arn>` to both API `plan` and `apply`. Without a topic, alarms remain visible in CloudWatch without notifications.
+```powershell
+$apiCertificateArn = "arn:aws:acm:eu-central-1:123456789012:certificate/api-origin"
+$cloudfrontCertificateArn = "arn:aws:acm:us-east-1:123456789012:certificate/ui"
+$apiOriginHostname = "api-origin.example.com"
+$uiOrigin = "https://ui.example.com"
+terraform -chdir=infrastructure\terraform\api plan -var-file=dev.tfvars `
+  -var="api_service_enabled=true" `
+  -var="ui_cdn_enabled=true" `
+  -var="api_image_tag=$apiImageTag" `
+  -var="api_certificate_arn=$apiCertificateArn" `
+  -var="api_origin_hostname=$apiOriginHostname" `
+  -var="cloudfront_certificate_arn=$cloudfrontCertificateArn" `
+  -var="ui_origin=$uiOrigin"
+terraform -chdir=infrastructure\terraform\api apply -var-file=dev.tfvars `
+  -var="api_service_enabled=true" `
+  -var="ui_cdn_enabled=true" `
+  -var="api_image_tag=$apiImageTag" `
+  -var="api_certificate_arn=$apiCertificateArn" `
+  -var="api_origin_hostname=$apiOriginHostname" `
+  -var="cloudfront_certificate_arn=$cloudfrontCertificateArn" `
+  -var="ui_origin=$uiOrigin"
 
-Both ECR repositories are created even while ECS is disabled. Image tags are immutable and scan-on-push is enabled. No lifecycle policy expires images automatically because ECS task definitions and rollback revisions may still reference older tags. Operators should delete images only after confirming they are no longer used and the rollback window has passed; retaining them increases ECR storage cost. `ui_service_enabled` requires `api_service_enabled` because both ECS services share the cluster, VPC, ALB, and listener. When enabled, each service defaults to one task and a single NAT gateway serves the private subnets. This is a cost-oriented default, not an AZ-resilient egress or autoscaling configuration; adjust capacity and networking for production availability and traffic requirements. ECS API/UI containers run as non-root with read-only root filesystems and a task-local ephemeral writable `/tmp` volume for temporary files. `ui_allowed_hosts` must contain every hostname accepted by the Angular server. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, gates fixable HIGH/CRITICAL image vulnerabilities, and logs a non-blocking scan that includes unfixed HIGH/CRITICAL findings. Workflow actions and Docker base images are pinned by digest, and Terraform syntax is validated; Terraform is not yet scanned with an IaC security policy tool. Add that after reviewing findings and defining exceptions for intentional public ingress/egress. Deployment promotion remains operator-run.
+$uiSource = "D:\IdeaProjects\fileprocessor-ui"
+npm --prefix $uiSource ci
+npm --prefix $uiSource run build
+$uiBucket = terraform -chdir=infrastructure\terraform\api output -raw ui_bucket_name
+$distributionId = terraform -chdir=infrastructure\terraform\api output -raw ui_cloudfront_distribution_id
+aws s3 sync "$uiSource\dist\fileprocessor-ui\browser" "s3://$uiBucket" `
+  --delete --cache-control "public,max-age=3600"
+aws s3 cp "$uiSource\dist\fileprocessor-ui\browser" "s3://$uiBucket" --recursive `
+  --exclude "*" --include "*.js" --include "*.css" `
+  --cache-control "public,max-age=31536000,immutable"
+aws s3 cp "$uiSource\dist\fileprocessor-ui\browser\index.html" "s3://$uiBucket/index.html" `
+  --cache-control "no-cache,no-store,must-revalidate" --content-type "text/html"
+aws cloudfront create-invalidation --distribution-id $distributionId --paths "/*"
+```
+
+The `api-origin.example.com` DNS record must resolve to `api_alb_dns_name` before enabling the CDN. After apply, point the `ui.example.com` DNS record to the `ui_cloudfront_domain_name` output. CloudFront forwards `/files` and `/jobs` to the API over HTTPS; the ALB's default action targets NestJS and its management paths remain blocked. CloudFront must allow its full HTTP method set to pass upload POST requests; the API implements only its declared upload and job-status routes. Browser API calls are same-origin. A CloudFront response-headers policy preserves the UI's frame, content-type, referrer, CSP, and HSTS protections.
+
+The API ECR repository uses immutable tags and scan-on-push; images are not expired automatically because ECS task definitions may reference old tags. The UI bucket is private and grants CloudFront read access through Origin Access Control. Deploy UI builds with hashed JavaScript/CSS assets cached as immutable, other static files cached for an hour, and `index.html` revalidated; invalidate CloudFront after each upload. The UI bucket refuses destructive teardown when it contains assets unless `ui_bucket_force_destroy=true` is explicitly supplied. ALB access logs are retained for 30 days. GitHub Actions performs build/test and dependency checks, gates fixable HIGH/CRITICAL API image vulnerabilities, and logs a non-blocking scan that includes unfixed HIGH/CRITICAL findings. Terraform syntax is validated; Terraform is not yet scanned with an IaC security policy tool. Deployment promotion remains operator-run.
 
 ## Teardown and validation
 
-The API root defaults to preserving retained ALB logs and ECR images (`alb_logs_force_destroy=false`, `ecr_force_delete=false`). To intentionally destroy the API stack while those objects remain, the following flags permanently delete all retained ALB logs and all images in both ECR repositories. Export anything needed for audit or rollback first.
+The API root defaults to preserving retained ALB logs, API ECR images, and UI S3 assets (`alb_logs_force_destroy=false`, `ecr_force_delete=false`, `ui_bucket_force_destroy=false`). To intentionally destroy the API stack while those objects remain, the following flags permanently delete retained ALB logs, API images, and UI assets. Export anything needed for audit or rollback first.
 
 ```powershell
 terraform -chdir=infrastructure\terraform\api destroy -var-file=dev.tfvars `
   -var="alb_logs_force_destroy=true" `
-  -var="ecr_force_delete=true"
+  -var="ecr_force_delete=true" `
+  -var="ui_bucket_force_destroy=true"
 ```
 
 The uploads bucket is versioned and defaults to `uploads_force_destroy=false`. For an intentional teardown, after destroying `api` and `processor`, disable DynamoDB deletion protection, then destroy the shared root. Passing `uploads_force_destroy=true` permanently deletes all current and noncurrent object versions and delete markers; otherwise the bucket must be emptied before Terraform can remove it.

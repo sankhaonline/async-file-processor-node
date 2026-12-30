@@ -1,0 +1,198 @@
+{
+  "planHash": "72ed9a8e97ec2147c096a6a3916f8c8611f6670ac93295ccb60ea1a6b6769b1e",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-12-29T18:34:00.0522789Z",
+  "retryCount": 2,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 93628,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run async-file-processor-node@0.0.1 build\r\nnpm notice run tsc -p tsconfig.build.json\r\n",
+        "durationMs": 6580
+      },
+      {
+        "name": "lint",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run async-file-processor-node@0.0.1 lint\r\nnpm notice run eslint \u0022src/**/*.ts\u0022\r\n",
+        "durationMs": 13978
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "npm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run async-file-processor-node@0.0.1 test\r\nnpm notice run vitest run\r\n\r\n RUN  v5.1.2 D:/IdeaProjects/async-file-processor-node\r\n\r\n\u001B[32m[Nest] 15764  - \u001B[39m12/29/2026, 7:33:47 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[UploadService] \u001B[39m\u001B[32mDuplicate upload prevented; returning existing job existing-job; correlationId=existing-correlation\u001B[39m\r\n\u001B[31m[Nest] 15764  - \u001B[39m12/29/2026, 7:33:47 PM \u001B[31m  ERROR\u001B[39m \u001B[38;5;3m[UploadService] \u001B[39m\u001B[31mUpload failed for job c19e68ff-c64d-4323-8f67-c26a49c77053; correlationId=corr-1\u001B[39m\r\nError: S3 unavailable\r\n    at D:/IdeaProjects/async-file-processor-node/src/files/upload.service.spec.ts:134:49\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1695:35\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:26\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3402:20\r\n    at new Promise (\u003Canonymous\u003E)\r\n    at runWithCancel (file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3397:10)\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3381:20\r\n    at new Promise (\u003Canonymous\u003E)\r\n    at runWithTimeout (file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3339:10)\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3989:64\r\n\u001B[31m[Nest] 15764  - \u001B[39m12/29/2026, 7:33:47 PM \u001B[31m  ERROR\u001B[39m \u001B[38;5;3m[UploadService] \u001B[39m\u001B[31mUpload failed for job fddc70e8-c129-4bdd-aabc-45fff1cc1343; correlationId=corr-1\u001B[39m\r\nError: Local processor event endpoint returned HTTP 503\r\n    at UploadService.publishLocalProcessingEvent (D:/IdeaProjects/async-file-processor-node/src/files/upload.service.ts:162:13)\r\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\r\n    at async UploadService.upload (D:/IdeaProjects/async-file-processor-node/src/files/upload.service.ts:113:7)\r\n    at async D:/IdeaProjects/async-file-processor-node/src/files/upload.service.spec.ts:176:5\r\n    at async file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:20\r\n\u001B[31m[Nest] 15764  - \u001B[39m12/29/2026, 7:33:47 PM \u001B[31m  ERROR\u001B[39m \u001B[38;5;3m[UploadService] \u001B[39m\u001B[31mUpload failed for job fe4f3d1c-4f8f-4cb0-9113-b7baaa0dcaf7; correlationId=corr-1\u001B[39m\r\nError: Local processor event endpoint returned HTTP 500\r\n    at UploadService.publishLocalProcessingEvent (D:/IdeaProjects/async-file-processor-node/src/files/upload.service.ts:162:13)\r\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\r\n    at async UploadService.upload (D:/IdeaProjects/async-file-processor-node/src/files/upload.service.ts:113:7)\r\n    at async D:/IdeaProjects/async-file-processor-node/src/files/upload.service.spec.ts:219:5\r\n    at async file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:20\r\n\u001B[31m[Nest] 15764  - \u001B[39m12/29/2026, 7:33:47 PM \u001B[31m  ERROR\u001B[39m \u001B[38;5;3m[UploadService] \u001B[39m\u001B[31mUnable to remove uploaded object for job fe4f3d1c-4f8f-4cb0-9113-b7baaa0dcaf7\u001B[39m\r\nError: delete denied\r\n    at D:/IdeaProjects/async-file-processor-node/src/files/upload.service.spec.ts:206:30\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:1695:35\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:2864:26\r\n    at file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3402:20\r\n    at new Promise (\u003Canonymous\u003E)\r\n    at runWithCancel (file:///D:/IdeaProjects/async-file-processor-node/node_modules/vitest/dist/chunks/run.zBhXlcZQ.js:3397:10)\r\n    at fil\n\u2026[truncated]",
+        "durationMs": 18320,
+        "testResults": {
+          "testFramework": "vitest",
+          "runnerDetectedFrom": "package_json",
+          "testsTotal": 94,
+          "testsPassed": 94,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": false
+        }
+      },
+      {
+        "name": "health-endpoint-200",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n{\u0022status\u0022:\u0022UP\u0022}\n--- server output ---\nnpm warn Unknown env config \u0022scripts-prepend-node-path\u0022. This will error in a future major version of npm. See \u0060npm help npmrc\u0060 for supported config options.\r\nnpm notice run async-file-processor-node@0.0.1 start:prod\r\nnpm notice run node dist/main.js\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[NestFactory] \u001B[39m\u001B[32mStarting Nest application...\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[InstanceLoader] \u001B[39m\u001B[32mAwsClientsModule dependencies initialized\u001B[39m\u001B[38;5;3m \u002B26ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[InstanceLoader] \u001B[39m\u001B[32mAppModule dependencies initialized\u001B[39m\u001B[38;5;3m \u002B3ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[RoutesResolver] \u001B[39m\u001B[32mFilesController {/files}:\u001B[39m\u001B[38;5;3m \u002B7ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[RouterExplorer] \u001B[39m\u001B[32mMapped {/files, POST} route\u001B[39m\u001B[38;5;3m \u002B4ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[RoutesResolver] \u001B[39m\u001B[32mJobsController {/jobs}:\u001B[39m\u001B[38;5;3m \u002B0ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[RouterExplorer] \u001B[39m\u001B[32mMapped {/jobs/:jobId, GET} route\u001B[39m\u001B[38;5;3m \u002B1ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[RoutesResolver] \u001B[39m\u001B[32mHealthController {/actuator}:\u001B[39m\u001B[38;5;3m \u002B0ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[RouterExplorer] \u001B[39m\u001B[32mMapped {/actuator/health, GET} route\u001B[39m\u001B[38;5;3m \u002B1ms\u001B[39m\r\n\u001B[32m[Nest] 26292  - \u001B[39m12/29/2026, 7:33:59 PM \u001B[32m    LOG\u001B[39m \u001B[38;5;3m[NestApplication] \u001B[39m\u001B[32mNest application successfully started\u001B[39m\u001B[38;5;3m \u002B2ms\u001B[39m\r\n",
+        "durationMs": 4026
+      }
+    ],
+    "executions": [
+      {
+        "source": "setup[0]",
+        "resolvedExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "args": [
+          "ci"
+        ],
+        "cwd": "D:\\IdeaProjects\\async-file-processor-node",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "D:\\installations\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 14696,
+          "Completed": true,
+          "ProcessesObserved": 5,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "build",
+        "resolvedExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "build"
+        ],
+        "cwd": "D:\\IdeaProjects\\async-file-processor-node",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "D:\\installations\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 20544,
+          "Completed": true,
+          "ProcessesObserved": 7,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "lint",
+        "resolvedExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "lint"
+        ],
+        "cwd": "D:\\IdeaProjects\\async-file-processor-node",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "D:\\installations\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 31112,
+          "Completed": true,
+          "ProcessesObserved": 7,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "args": [
+          "test"
+        ],
+        "cwd": "D:\\IdeaProjects\\async-file-processor-node",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "D:\\installations\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 29272,
+          "Completed": true,
+          "ProcessesObserved": 32,
+          "ProcessesTerminated": 1,
+          "Failure": null
+        }
+      },
+      {
+        "source": "health-endpoint-200",
+        "resolvedExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "args": [
+          "run",
+          "start:prod"
+        ],
+        "cwd": "D:\\IdeaProjects\\async-file-processor-node",
+        "env": {
+          "NODE_ENV": "production",
+          "PORT": "8080",
+          "AWS_REGION": "eu-central-1",
+          "APP_S3_BUCKET": "runtime-validation",
+          "APP_DYNAMODB_TABLE_NAME": "runtime-validation"
+        },
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "D:\\installations\\nodejs\\node.EXE",
+        "nodeVersion": "v26.15.1",
+        "packageManager": "npm",
+        "packageManagerExecutable": "D:\\installations\\nodejs\\npm.cmd",
+        "packageManagerVersion": "12.2.3",
+        "cleanup": {
+          "RootProcessId": 4124,
+          "Completed": true,
+          "ProcessesObserved": 7,
+          "ProcessesTerminated": 5,
+          "Failure": null
+        }
+      }
+    ]
+  }
+}
