@@ -24,8 +24,7 @@ S3 event delivery can begin before the upload response; the browser polls every
 three seconds until completion, failure, or a request error. Polling may overlap
 processing. An idempotent duplicate returns the existing job without an S3
 write, and upload failures take a separate error/rollback path. Green arrows
-show the normal flow, dashed red arrows show conditional failure paths, and
-dotted gray arrows show the optional API Gateway route.
+show the normal flow, and dashed red arrows show conditional failure paths.
 
 Malformed failure-destination messages now fail the Lambda invocation so SQS
 can retry and eventually redrive them to the handler DLQ. Such a message may not
